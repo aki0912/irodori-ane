@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "kernels.h"
+#include "parallel.h"
 
 namespace irodori {
 namespace {
@@ -125,14 +126,26 @@ void conv_transpose(const float * x, int64_t t, const Packed & w, const float * 
 }
 
 void snake(const float * x, float * y, int64_t t, int64_t c, const float * alpha, const float * inverse) {
-    std::vector<float> wave((size_t) c);
-    const int n = (int) c;
-    for (int64_t r = 0; r < t; r++) {
-        const float * input = x + r * c;
-        vDSP_vmul(input, 1, alpha, 1, wave.data(), 1, (vDSP_Length) c);
+    if (c <= 0) return;
+    const int64_t rows = std::max<int64_t>(1, 16384 / c);
+    parallel_for((t + rows - 1) / rows, [&](int64_t block) {
+        const int64_t start = block * rows;
+        const int64_t end = std::min(t, start + rows);
+        std::vector<float> wave((size_t) ((end - start) * c));
+        for (int64_t r = start; r < end; r++) {
+            const float * input = x + r * c;
+            float * values = wave.data() + (r - start) * c;
+            for (int64_t i = 0; i < c; i++) values[i] = input[i] * alpha[i];
+        }
+        const int n = (int) wave.size();
         vvsinf(wave.data(), wave.data(), &n);
-        for (int64_t i = 0; i < c; i++) y[r * c + i] = input[i] + wave[(size_t) i] * wave[(size_t) i] * inverse[i];
-    }
+        for (int64_t r = start; r < end; r++) {
+            const float * input = x + r * c;
+            const float * values = wave.data() + (r - start) * c;
+            float * output = y + r * c;
+            for (int64_t i = 0; i < c; i++) output[i] = input[i] + values[i] * values[i] * inverse[i];
+        }
+    });
 }
 
 void snake_conv1d(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,

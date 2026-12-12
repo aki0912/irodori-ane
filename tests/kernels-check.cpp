@@ -115,6 +115,7 @@ int main() {
             }
         }
     }
+    set_threads(2);
     const Kernels fast = select_kernels(Precision::F32);
     const Kernels & plain = plain_kernels();
     if (std::string(fast.name) != "accelerate") return 1;
@@ -125,9 +126,13 @@ int main() {
     plain.attention(q.data(), queries, k.data(), v.data(), keys, heads, dim, 0.125f, b.data());
     std::printf("attention SNR %.1f dB\n", snr(a, b));
     ok &= snr(a, b) > 100;
+    const int frames = 529, channels = 97;
+    q.resize(frames * channels);
+    for (float & element : q) element = unit(g);
+    b.resize(q.size());
     a = q;
-    fast.snake(a.data(), a.data(), queries, width, k.data(), v.data());
-    plain.snake(q.data(), b.data(), queries, width, k.data(), v.data());
+    fast.snake(a.data(), a.data(), frames, channels, k.data(), v.data());
+    plain.snake(q.data(), b.data(), frames, channels, k.data(), v.data());
     std::printf("snake SNR %.1f dB\n", snr(a, b));
     ok &= snr(a, b) > 100;
     std::printf(ok ? "ok\n" : "FAILED\n");
