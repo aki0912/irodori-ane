@@ -166,8 +166,8 @@ void attention(const float * q, int64_t queries, const float * k, const float * 
     if (keys <= 0) throw std::logic_error("attention needs at least one key");
     const int64_t width = heads * dim;
     const int64_t tile = std::max<int64_t>(1, std::min<int64_t>(32, 262144 / keys));
-    std::vector<float> scores((size_t) (tile * keys));
-    for (int64_t h = 0; h < heads; h++) {
+    parallel_for(heads, [&](int64_t h) {
+        std::vector<float> scores((size_t) (tile * keys));
         for (int64_t start = 0; start < queries; start += tile) {
             const int64_t rows = std::min(tile, queries - start);
             cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int) rows, (int) keys, (int) dim,
@@ -185,7 +185,15 @@ void attention(const float * q, int64_t queries, const float * k, const float * 
                         1, scores.data(), (int) keys, v + h * dim, (int) width,
                         0, y + start * width + h * dim, (int) width);
         }
-    }
+    });
+}
+
+void sigmoid_gate(float * y, const float * g, int64_t n) {
+    constexpr int block = 4096;
+    parallel_for((n + block - 1) / block, [&](int64_t i) {
+        for (int64_t j = i * block; j < std::min(n, (i + 1) * block); j++)
+            y[j] *= 1.0f / (1.0f + std::exp(-g[j]));
+    });
 }
 
 }
@@ -201,6 +209,7 @@ const Kernels & accelerate_kernels() {
         result.snake_conv1d = snake_conv1d;
         result.snake_conv_transpose = snake_conv_transpose;
         result.attention = attention;
+        result.sigmoid_gate = sigmoid_gate;
         return result;
     }();
     return k;

@@ -126,6 +126,10 @@ int main() {
     plain.attention(q.data(), queries, k.data(), v.data(), keys, heads, dim, 0.125f, b.data());
     std::printf("attention SNR %.1f dB\n", snr(a, b));
     ok &= snr(a, b) > 100;
+    fast.sigmoid_gate(a.data(), q.data(), a.size());
+    plain.sigmoid_gate(b.data(), q.data(), b.size());
+    std::printf("gated attention SNR %.1f dB\n", snr(a, b));
+    ok &= snr(a, b) > 100;
     const int frames = 529, channels = 97;
     q.resize(frames * channels);
     for (float & element : q) element = unit(g);
