@@ -1,4 +1,5 @@
 #include "codec.h"
+#include "ane.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,7 +19,7 @@ constexpr int64_t kAddChunk = 1 << 16;
 
 }  // namespace
 
-Codec::Codec(const Gguf & model, const Kernels & kernels) : m_(model), k_(kernels) {
+Codec::Codec(const Gguf & model, const Kernels & kernels, Ane * ane) : ane_(ane), m_(model), k_(kernels) {
     latent_dim_ = (int) m_.u64("irodori-tts.latent_dim");
     hop_ = (int) m_.u64("irodori-tts.codec.hop_length");
     sample_rate_ = (int) m_.u64("speech.sample_rate");
@@ -121,10 +122,28 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         const Conv & up = conv(blk + ".up");
         if (up.in != c || up.k != 2 * rates_[b]) throw std::runtime_error(blk + ".up does not fit its input or its rate");
         count_macs((double) t * rates_[b] * 2 * c * up.out);
-        k_.snake_conv_transpose(x, t, snake(blk + ".snake"), x, up.w, up.bias, rates_[b], a);
+        const bool accelerate = ane_ && !stage;
+        bool decoded = accelerate && b != 2 &&
+                       ane_->decode_stage(b, x, t, c, b == 3 ? 1 : up.out, rates_[b], a);
+        if (!decoded) k_.snake_conv_transpose(x, t, snake(blk + ".snake"), x, up.w, up.bias, rates_[b], a);
         std::swap(x, a);
         t *= rates_[b];
         c = up.out;
+        if (accelerate && b == 2 && ane_->decode_stage(b, x, t, c, c, 1, a)) {
+            std::swap(x, a);
+            decoded = true;
+        }
+        if (decoded) {
+            for (int j = 0; j < kResidualUnits; j++) {
+                const std::string res = blk + ".res." + std::to_string(j);
+                count_macs((double) t * c * c * (conv(res + ".conv1").k + conv(res + ".conv2").k));
+            }
+            if (b == 3) {
+                count_macs((double) t * c * conv("codec.dec.conv_out").k);
+                return {x, x + t};
+            }
+            continue;
+        }
         for (int j = 0, dilation = 1; j < kResidualUnits; j++, dilation *= 3) {
             const std::string res = blk + ".res." + std::to_string(j);
             snake_run(snake(res + ".snake1"), conv(res + ".conv1"), x, a, h, dilation);

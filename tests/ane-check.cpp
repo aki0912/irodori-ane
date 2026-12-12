@@ -1,4 +1,6 @@
 #include "ane.h"
+#include "codec.h"
+#include <filesystem>
 #include "linear.h"
 #include <cmath>
 #include <cstdio>
@@ -22,6 +24,7 @@ static void compare(const char * name, const std::vector<float> & actual, const 
 int main(int argc, char ** argv) {
     if (argc != 3) return 2;
     try {
+        set_threads(2);
         Gguf model(argv[1]);
         Ane ane(model, argv[2]);
         std::puts(ane.plan().c_str());
@@ -49,6 +52,18 @@ int main(int argc, char ** argv) {
             compare("ffn", ane.ffn(i, input), project("ffn_down", gate));
         }
         if (ane.predictions() != 8) throw std::runtime_error("unexpected tile count");
+        const auto bundle = std::filesystem::canonical(argv[2]).parent_path() / "codec.ane";
+        if (std::filesystem::exists(bundle)) {
+            Codec cpu(model, kernels), hybrid(model, kernels, &ane);
+            for (int frames : {1, 33}) {
+                std::vector<float> latent(frames * cpu.latent_dim());
+                for (float & x : latent) x = normal(rng);
+                const auto before = ane.predictions();
+                compare("decoder", hybrid.decode(latent), cpu.decode(latent));
+                if ((ane.predictions() > before) != (frames > 1))
+                    throw std::runtime_error("unexpected decoder fallback");
+            }
+        }
     } catch (const std::exception & e) {
         std::fprintf(stderr, "%s\n", e.what());
         return 1;

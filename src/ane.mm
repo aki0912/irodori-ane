@@ -17,18 +17,18 @@ struct Graph {
     NSURL * url;
     MLModel * model;
 
-    Graph(NSURL * directory, NSString * name, int dim, int outputs, int tile, MLModelConfiguration * config) {
+    Graph(NSURL * directory, NSString * name, int dim, int outputs, int tile, MLModelConfiguration * config, int rate = 1) {
         url = [directory URLByAppendingPathComponent:[name stringByAppendingString:@".mlmodelc"]];
         NSError * error = nil;
         model = [MLModel modelWithContentsOfURL:url configuration:config error:&error];
         if (!model) throw failure(url.lastPathComponent, error);
-        auto validate = [&](MLFeatureDescription * feature, int channels) {
+        auto validate = [&](MLFeatureDescription * feature, int channels, int length) {
             auto a = feature.multiArrayConstraint;
-            if (a.dataType != MLMultiArrayDataTypeFloat16 || ![a.shape isEqual:@[@1, @(channels), @1, @(tile)]])
+            if (a.dataType != MLMultiArrayDataTypeFloat16 || ![a.shape isEqual:@[@1, @(channels), @1, @(length)]])
                 throw std::runtime_error("unexpected Core ML signature for " + std::string(name.UTF8String));
         };
-        validate(model.modelDescription.inputDescriptionsByName[@"x"], dim);
-        validate(model.modelDescription.outputDescriptionsByName[@"y"], outputs);
+        validate(model.modelDescription.inputDescriptionsByName[@"x"], dim, tile);
+        validate(model.modelDescription.outputDescriptionsByName[@"y"], outputs, tile * rate);
     }
 
     int countANE(MLModelConfiguration * config, int & total) const {
@@ -62,6 +62,14 @@ struct Ane::Impl {
     MLDictionaryFeatureProvider * provider;
     std::vector<Graph> qkvg, ffn;
 
+    struct Decoder {
+        int tile, halo, rate, inputs, outputs;
+        Graph graph;
+        MLMultiArray * input;
+        MLDictionaryFeatureProvider * provider;
+    };
+    std::vector<Decoder> decoder;
+
     Impl(const Gguf & model, const std::string & directory) {
         NSURL * root = [NSURL fileURLWithPath:[NSString stringWithUTF8String:directory.c_str()] isDirectory:YES];
         NSData * data = [NSData dataWithContentsOfURL:[root URLByAppendingPathComponent:@"manifest.json"]];
@@ -91,6 +99,45 @@ struct Ane::Impl {
         if (!input) throw failure(@"Core ML input", error);
         provider = [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{@"x": input} error:&error];
         if (!provider) throw failure(@"Core ML provider", error);
+        loadDecoder(model, root);
+    }
+
+    void loadDecoder(const Gguf & model, NSURL * root) {
+        NSError * error = nil;
+        NSURL * folder = [root.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"codec.ane" isDirectory:YES];
+        if (![NSFileManager.defaultManager fileExistsAtPath:folder.path]) return;
+        NSData * manifest = [NSData dataWithContentsOfURL:[folder URLByAppendingPathComponent:@"manifest.json"]];
+        if (!manifest) throw std::runtime_error("missing codec.ane/manifest.json");
+        NSDictionary * codec = [NSJSONSerialization JSONObjectWithData:manifest options:0 error:nil];
+        if (![codec isKindOfClass:NSDictionary.class] || ![codec[@"version"] isEqual:@2] ||
+            ![codec[@"codec_sha256"] isEqual:@(model.str("irodori-tts.codec.sha256").c_str())] ||
+            ![codec[@"stages"] isKindOfClass:NSArray.class] || [codec[@"stages"] count] != 4 ||
+            model.ints("irodori-tts.codec.decoder_rates") != std::vector<int64_t>{12, 10, 8, 2})
+            throw std::runtime_error("Core ML codec manifest does not match GGUF");
+        for (int i = 0; i < 4; i++) {
+            NSDictionary * stage = codec[@"stages"][i];
+            const auto & shape = model.tensor("codec.dec.blk." + std::to_string(i) + ".up.weight").ne;
+            const int ci = (int)shape.at(i == 2 ? 1 : 0), co = i == 3 ? 1 : (int)shape.at(1);
+            const int rate = i == 2 ? 1 : (int)shape.at(2) / 2;
+            if (rate <= 0 || ci <= 0 || ci % 4 || co <= 0 || (i != 3 && co % 4))
+                throw std::runtime_error("unexpected codec dimensions");
+            const int radius = i == 3 ? 42 : 39;
+            const int halo = (radius + rate / 2 + rate - 1) / rate;
+            if (![stage isKindOfClass:NSDictionary.class] || ![stage[@"index"] isEqual:@(i)] ||
+                ![stage[@"channels_in"] isEqual:@(ci)] || ![stage[@"channels_out"] isEqual:@(co)] ||
+                ![stage[@"rate"] isEqual:@(rate)] || ![stage[@"halo"] isEqual:@(halo)] ||
+                ![stage[@"tile"] isKindOfClass:NSNumber.class])
+                throw std::runtime_error("invalid codec stage");
+            const int size = [stage[@"tile"] intValue];
+            if (size <= 2 * halo || size > 8192 / rate) throw std::runtime_error("invalid codec tile");
+            NSString * name = [NSString stringWithFormat:@"codec_%d", i];
+            auto array = [[MLMultiArray alloc] initWithShape:@[@1, @(ci), @1, @(size)] dataType:MLMultiArrayDataTypeFloat16 error:&error];
+            if (!array) throw failure(@"codec input", error);
+            auto source = [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{@"x": array} error:&error];
+            if (!source) throw failure(@"codec provider", error);
+            decoder.push_back({size, halo, rate, ci, co,
+                Graph(folder, name, ci, co, size, config, rate), array, source});
+        }
     }
 
     void run(const Graph & graph, const std::vector<float> & x, std::initializer_list<float *> parts) {
@@ -137,8 +184,46 @@ std::string Ane::plan() const {
             @autoreleasepool { preferred += graph.countANE(impl_->config, total); }
         }
     }
+    for (const auto & d : impl_->decoder) preferred += d.graph.countANE(impl_->config, total);
     if (total == 0) throw std::runtime_error("MLComputePlan reported no convolution operations");
     return "MLComputePlan conv preferred ANE " + std::to_string(preferred) + "/" + std::to_string(total);
+}
+
+bool Ane::decode_stage(std::size_t index, const float * x, int64_t rows, int64_t channels_in, int64_t channels_out,
+                       int64_t rate, float * y) {
+    if (impl_->decoder.empty()) return false;
+    const auto & d = impl_->decoder.at(index);
+    if (d.inputs != channels_in || d.outputs != channels_out || rate != d.rate)
+        throw std::runtime_error("invalid decoder stage");
+    if (rows < d.tile) return false;
+    const int inputs = d.inputs, outputs = d.outputs;
+    for (int64_t written = 0; written < rows;) {
+        @autoreleasepool {
+            const int64_t start = written ? std::min(rows - d.tile, written - d.halo) : 0;
+            const int64_t end = start + d.tile == rows ? rows : start + d.tile - d.halo;
+            const int tile = d.tile;
+            [d.input getMutableBytesWithHandler:^(void * bytes, NSInteger, NSArray<NSNumber *> * strides) {
+                pack_tile(x + start * inputs, static_cast<__fp16 *>(bytes), tile, inputs, tile,
+                          strides[1].intValue, strides[3].intValue);
+            }];
+            NSError * error = nil;
+            auto result = [d.graph.model predictionFromFeatures:d.provider error:&error];
+            MLMultiArray * output = [result featureValueForName:@"y"].multiArrayValue;
+            if (!output) throw failure(d.graph.url.lastPathComponent, error);
+            impl_->predictions++;
+            [output getBytesWithHandler:^(const void * bytes, NSInteger) {
+                const int dc = output.strides[1].intValue, dr = output.strides[3].intValue;
+                auto src = static_cast<const __fp16 *>(bytes) + (written - start) * rate * dr;
+                float * dst = y + written * rate * outputs;
+                const int count = static_cast<int>((end - written) * rate);
+                if (outputs == 1) {
+                    for (int j = 0; j < count; j++) dst[j] = src[j * dr];
+                } else unpack_tile(src, dst, count, outputs, dc, dr);
+            }];
+            written = end;
+        }
+    }
+    return true;
 }
 
 Qkvg Ane::qkvg(int block, const std::vector<float> & x) {

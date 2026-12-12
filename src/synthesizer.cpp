@@ -38,7 +38,7 @@ int flattening_point(const TailCut & cut, const std::vector<float> & x, int fram
 
 Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, Ane * ane)
     : m_(model), text_(model, kernels), speaker_(model, kernels), duration_(model, kernels), dit_(model, kernels, ane), sampler_(dit_, model),
-      codec_(model, kernels) {
+      codec_(model, kernels, ane) {
     latent_dim_ = (int) m_.u64("irodori-tts.latent_dim");
     tail_.window = (int) m_.u64("irodori-tts.tail.window");
     tail_.std_threshold = (float) m_.f64("irodori-tts.tail.std_threshold");

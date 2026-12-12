@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -21,6 +22,8 @@ public:
     std::vector<float> ffn(int block, const std::vector<float> & x);
     uint64_t predictions() const;
     std::string plan() const;
+    bool decode_stage(std::size_t index, const float * x, int64_t rows, int64_t channels_in, int64_t channels_out,
+                       int64_t rate, float * y);
     int tile() const;
 private:
     struct Impl;

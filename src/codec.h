@@ -9,11 +9,12 @@
 #include "kernels.h"
 
 namespace irodori {
+class Ane;
 
 /** The decoder of Semantic-DACVAE-Japanese-32dim: a latent of 25 frames a second to 48 kHz samples. */
 class Codec {
 public:
-    Codec(const Gguf & model, const Kernels & kernels);
+    Codec(const Gguf & model, const Kernels & kernels, Ane * ane = nullptr);
 
     /** Called with each stage's output, [T, C] time-major, for checks. */
     using Stage = std::function<void(const std::string & name, const float * x, int64_t t, int64_t c)>;
@@ -39,6 +40,7 @@ private:
     const Conv & conv(const std::string & name) const;
     Snake snake(const std::string & name) const;
 
+    Ane * ane_;
     const Gguf & m_;
     const Kernels & k_;
     int latent_dim_, hop_, sample_rate_, reach_ = 0;
