@@ -10,6 +10,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "ane.h"
@@ -115,16 +116,18 @@ NSString *benchmark(NSArray<NSString *> *arguments) {
         if (![scanner scanInteger:&repeats] || !scanner.isAtEnd) throw std::runtime_error("repeat count must be an integer");
     }
     if (!([variant isEqual:@"mf"] || [variant isEqual:@"v5"])) throw std::runtime_error("model must be mf or v5");
+    const bool stream = [backend isEqual:@"stream"];
     bool compare = false;
 #ifdef IRODORI_REFERENCE
     compare = [backend isEqual:@"compare"];
 #endif
-    if (!compare && !([backend isEqual:@"ane"] || [backend isEqual:@"cpu"] || [backend isEqual:@"both"])) {
-        throw std::runtime_error("backend must be ane, cpu or both");
+    if (!compare && !stream && !([backend isEqual:@"ane"] || [backend isEqual:@"cpu"] || [backend isEqual:@"both"])) {
+        throw std::runtime_error("backend must be ane, cpu, both or stream");
     }
     if (repeats < 1 || repeats > 100) throw std::runtime_error("repeat count must be between 1 and 100");
     NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-    NSURL *reportURL = [documents URLByAppendingPathComponent:[variant stringByAppendingString:compare ? @"-compare.json" : @".json"]];
+    NSString *suffix = compare ? @"-compare.json" : stream ? @"-stream.json" : @".json";
+    NSURL *reportURL = [documents URLByAppendingPathComponent:[variant stringByAppendingString:suffix]];
     NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
     NSMutableDictionary *report = [@{ @"variant": variant, @"backend": backend, @"requested_repeats": @(repeats),
         @"rows": rows, @"errors": @0, @"status": @"starting", @"warmup_runs_per_backend": @1,
@@ -140,7 +143,7 @@ NSString *benchmark(NSArray<NSString *> *arguments) {
     try {
         NSURL *modelDirectory = [documents URLByAppendingPathComponent:@"models" isDirectory:YES];
         NSURL *modelURL = [modelDirectory URLByAppendingPathComponent:[variant stringByAppendingString:@".gguf"]];
-        irodori::set_threads(2);
+        if (!stream) irodori::set_threads(2);
         const irodori::Kernels kernels = irodori::select_kernels(irodori::Precision::F32);
         report[@"cpu_kernels"] = @(kernels.name);
         report[@"cpu_threads"] = @(irodori::threads());
@@ -192,8 +195,23 @@ NSString *benchmark(NSArray<NSString *> *arguments) {
             NSString *thermalBefore = thermal();
             NSDictionary *memoryBefore = memory();
             double cpuStart = cpu_seconds();
+            double firstPCM = 0;
+            int blocks = 0;
             auto start = Clock::now();
-            auto result = engine.synthesize(input, {});
+            auto result = [&] {
+                if constexpr (std::is_same_v<std::decay_t<decltype(engine)>, irodori::Synthesizer>) {
+                    if (stream) {
+                        std::vector<float> pcm;
+                        auto output = engine.synthesize(input, {}, [&](const float * data, int64_t count) {
+                            if (blocks++ == 0) firstPCM = seconds(start);
+                            pcm.insert(pcm.end(), data, data + count);
+                        });
+                        output.samples = std::move(pcm);
+                        return output;
+                    }
+                }
+                return engine.synthesize(input, {});
+            }();
             double elapsed = seconds(start);
             double consumedCPU = cpu_seconds() - cpuStart;
             uint64_t predictions = accelerator ? accelerator->predictions() - before : 0;
@@ -215,6 +233,10 @@ NSString *benchmark(NSArray<NSString *> *arguments) {
                 @"memory_before": memoryBefore, @"memory_after": memory(), @"audio_validation": audio,
                 @"text_seconds": @(result.text_seconds), @"sampling_seconds": @(result.sampling_seconds),
                 @"codec_seconds": @(result.codec_seconds), @"stages": stages } mutableCopy];
+            if (stream) {
+                row[@"first_pcm_seconds"] = @(firstPCM);
+                row[@"pcm_blocks"] = @(blocks);
+            }
             if (backends.count == 2 && [name isEqual:backends.firstObject]) referenceAudio = result.samples;
             if (backends.count == 2 && [name isEqual:backends.lastObject]) {
                 row[compare ? @"matches_old_sample_count" : @"matches_cpu_sample_count"] = @(referenceAudio.size() == result.samples.size());
@@ -261,7 +283,7 @@ NSString *benchmark(NSArray<NSString *> *arguments) {
                 }
             }
         }
-        report[@"summary"] = compare
+        report[@"summary"] = stream ? @{ @"stream": summary(rows, @"stream") } : compare
             ? @{ @"old": summary(rows, @"old"), @"new": summary(rows, @"new") }
             : @{ @"cpu": summary(rows, @"cpu"), @"ane": summary(rows, @"ane") };
         report[@"status"] = @"complete";
