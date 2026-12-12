@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.24)
+project(irodori-ane VERSION 0.1.0 LANGUAGES CXX OBJCXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_OBJCXX_STANDARD 17)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+add_library(irodori STATIC
+    src/ane.mm src/gguf.cpp src/codec.cpp src/dit.cpp src/linear.cpp src/speaker.cpp
+    src/duration.cpp src/unicode.cpp src/text-normalizer.cpp src/tokenizer.cpp
+    src/text-encoder.cpp src/sampler.cpp src/options.cpp src/synthesizer.cpp
+    src/json.cpp src/stages.cpp src/wav.cpp src/resample.cpp src/loudness.cpp
+    src/encoder.cpp src/voice-file.cpp src/parallel.cpp src/kernels/dispatch.cpp
+    src/kernels/plain.cpp src/kernels/accelerate.cpp)
+target_include_directories(irodori PUBLIC src)
+set_source_files_properties(src/kernels/accelerate.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+fp16")
+target_compile_options(irodori PRIVATE -Wall -Wextra "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+target_link_libraries(irodori PUBLIC "-framework Accelerate" "-framework Foundation" "-framework CoreML")
+
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    add_executable(IrodoriBench MACOSX_BUNDLE ios/main.mm)
+    target_compile_options(IrodoriBench PRIVATE -fobjc-arc)
+    target_link_libraries(IrodoriBench PRIVATE irodori "-framework UIKit")
+    set_target_properties(IrodoriBench PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist"
+        XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER org.irodori.ane.bench
+        XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY 1)
+else()
+    add_executable(irodori-ane tools/main.cpp tools/serve.cpp tools/models.cpp tools/process.cpp tools/sha256.cpp tools/voice.cpp)
+    target_link_libraries(irodori-ane PRIVATE irodori)
+    target_compile_definitions(irodori-ane PRIVATE IRODORI_VERSION="${PROJECT_VERSION}")
+    enable_testing()
+    add_executable(kernels-check tests/kernels-check.cpp)
+    target_link_libraries(kernels-check PRIVATE irodori)
+    add_test(NAME kernels COMMAND kernels-check)
+    add_executable(ane-check tests/ane-check.cpp)
+    target_link_libraries(ane-check PRIVATE irodori)
+endif()

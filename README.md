@@ -1,0 +1,91 @@
+# irodori-ane
+
+Apple Silicon の Mac と iPhone で Irodori-TTS の日本語音声を合成します。[irodori-cpu](https://github.com/nyosegawa/irodori-cpu) をベースに、DiT の12層で繰り返す射影とフィードフォワード計算を Core ML に移しました。実行時は Python や GPU を必要としません。
+
+| モデル名 | 既定のステップ数 | 参照音声 | 話し方の指示 | 声の説明文 |
+|---|---:|---|---|---|
+| `irodori-tts-v5-mf` | 4 | 可 | 可 | 不可 |
+| `irodori-tts-v5` | 40 | 可 | 可 | 可 |
+
+[実機での測定結果と再現手順](docs/device.md) に、iPhone Duo で生成した音声の保存先と測定条件をまとめました。
+
+## Mac で読み上げる
+
+初めてクローンした場合は、先に[新しい環境で準備する](#新しい環境で準備する)の手順を実行してください。モデルと実行ファイルは Git 管理の対象外です。準備が済んだらプロジェクトのルートで次のコマンドを実行します。
+
+```sh
+build/irodori-ane say irodori-tts-v5-mf --text "おはようございます。今日はいい天気ですね。" --seed 42 -o mf.wav
+build/irodori-ane say irodori-tts-v5 --voice none --voice-caption "落ち着いた低い男性の声" \
+  --instructions "ゆっくり話す" --text "明日の東京は晴れです。" -o v5.wav
+```
+
+出力は 48 kHz、16 ビット、モノラルの WAV です。自分の録音や利用許可のある録音から声を登録すると、両モデルで再利用できます。
+
+```sh
+build/irodori-ane voice reference.wav speaker.voice.gguf
+build/irodori-ane say irodori-tts-v5-mf --voice speaker.voice.gguf --text "[笑い]こんにちは。" -o greeting.wav
+```
+
+繰り返し合成する場合は `worker` を起動したままにします。標準入力に1行ずつ JSON を送り、`chunk` の `pcm` を Base64 から復号して順に連結します。プロトコルは [irodori-cpu の worker](https://github.com/nyosegawa/irodori-cpu/blob/77d1ee09444ff7900011f0d9044e9a7ae2ef1104/docs/worker.md) と同じです。
+
+```sh
+echo '{"type":"synthesize","id":"1","voice":"none","text":"こんにちは。","seed":42}' | \
+  build/irodori-ane worker irodori-tts-v5-mf
+```
+
+## 新しい環境で準備する
+
+macOS 15 以降、Apple Silicon、Xcode、CMake 3.24 以降、uv を使います。次の手順では `SPEECH_MODEL_DIR` を未設定にし、Q8_0 の GGUF と変換結果を `models` に置きます。2モデルの合計は約 4.3 GB です。変換中は別途作業領域が必要です。
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+cmake --build build -j 2
+build/irodori-ane pull irodori-tts-v5-mf irodori-tts-v5
+uv venv --python 3.11
+uv pip install -r requirements.txt
+.venv/bin/python tools/export.py models/mf.gguf
+.venv/bin/python tools/export.py models/v5.gguf
+```
+
+初回の `pull` は参照元と同じリビジョンの GGUF を取得し、SHA-256 を検証します。変換には Core ML Tools と Xcode を使います。推論時には元の GGUF と対応する `.ane` フォルダの両方が必要です。
+
+- 独自の配置では、モデル名の代わりに GGUF のパスを指定できます。`--ane DIR` で変換先を選べます。
+- `--cpu` で比較用の Accelerate 版を選べます。Core ML の設定は CPU と Neural Engine の併用です。実際の割り当ては OS が決めます。
+- 変換結果が不足している場合や GGUF と一致しない場合、既定のコマンドはエラーを返します。異なるタイル幅を試すときは `tools/export.py --tile 64 --output models/experiment.ane models/mf.gguf` のように別の出力先を使います。
+- `SPEECH_MODEL_DIR` を指定した場合や `:f16` を選んだ場合は、speech.cpp のキャッシュ形式を使います。`pull` が表示したパスを変換に渡してください。実機検証は Q8_0 で行いました。
+
+## Swift から合成する
+
+iOS 18 以降の iPhone または macOS 15 以降の Apple Silicon Mac を対象に、このディレクトリを Xcode のローカルパッケージとして追加します。アプリのターゲットに `IrodoriANE` をリンクします。GGUF と `.ane` ディレクトリは階層を保って端末に配置します。パッケージに重みは含まれません。
+
+```swift
+import Foundation
+import IrodoriANE
+
+func readAloud(models: URL) throws -> Data {
+    let engine = try IrodoriEngine(
+        modelURL: models.appendingPathComponent("mf.gguf"),
+        bundleURL: models.appendingPathComponent("mf.ane")
+    )
+    return try engine.synthesize(text: "おはようございます。", voiceURL: nil,
+                                 caption: nil, instructions: nil, seed: 42)
+}
+```
+
+戻り値はモノラル Float32 の生 PCM です。サンプルレートは `engine.sampleRate` で取得します。`voiceURL` は `.voice.gguf` を指します。`caption` は参照音声を指定しない v5 で使えます。初期化と合成は同期処理なので、メインスレッドの外で実行します。複数の文を読むときは同じインスタンスを再利用してください。
+
+## 検証する
+
+```sh
+ctest --test-dir build --output-on-failure
+build/ane-check models/mf.gguf models/mf.ane
+build/ane-check models/v5.gguf models/v5.ane
+.venv/bin/python tests/smoke.py
+swift test -c release -j 2
+```
+
+`ane-check` は最初と最後の層で、タイル境界を3行超える入力を使い、射影と FFN を GGUF 側の計算と照合します。`smoke.py` は v5 の声の説明文、声の登録、v5-mf のタグと指示、エラー後の worker の応答を確認します。
+
+## 出典
+
+元のコードと変更点は [NOTICE](NOTICE)、ライセンスは [LICENSE](LICENSE) を参照してください。モデルの利用条件は [v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF) と [v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) のモデルカードを確認してください。

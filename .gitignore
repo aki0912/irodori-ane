@@ -1,0 +1,12 @@
+.reference/
+.venv/
+build*/
+models/
+results/
+__pycache__/
+.DS_Store
+*.gguf
+*.ane/
+*.wav
+.build/
+.swiftpm/

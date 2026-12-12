@@ -1,0 +1,85 @@
+#import "include/IrodoriANE.h"
+
+#include "ane.h"
+#include "synthesizer.h"
+
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+
+namespace {
+
+std::string file_path(NSURL * url) {
+    if (!url.isFileURL || !url.path.UTF8String) throw std::invalid_argument("expected a local file URL");
+    return url.path.UTF8String;
+}
+
+void report_error(NSError ** error, const char * message) {
+    if (!error) return;
+    NSString * description = [NSString stringWithUTF8String:message] ?: @"Irodori synthesis failed";
+    *error = [NSError errorWithDomain:@"IrodoriANE" code:1 userInfo:@{NSLocalizedDescriptionKey: description}];
+}
+
+struct Engine {
+    irodori::Gguf model;
+    irodori::Kernels kernels;
+    irodori::Ane ane;
+    irodori::Synthesizer synthesizer;
+    std::mutex mutex;
+
+    Engine(NSURL * modelURL, NSURL * bundleURL)
+        : model(file_path(modelURL)), kernels(irodori::select_kernels(irodori::Precision::F32)),
+          ane(model, file_path(bundleURL)), synthesizer(model, kernels, &ane) {}
+};
+
+}
+
+@implementation IrodoriEngine {
+    std::unique_ptr<Engine> _engine;
+}
+
+- (nullable instancetype)initWithModelURL:(NSURL *)modelURL bundleURL:(NSURL *)bundleURL error:(NSError **)error {
+    self = [super init];
+    if (!self) return nil;
+    try {
+        _engine = std::make_unique<Engine>(modelURL, bundleURL);
+    } catch (const std::exception & exception) {
+        report_error(error, exception.what());
+        return nil;
+    } catch (...) {
+        report_error(error, "Irodori model initialization failed");
+        return nil;
+    }
+    return self;
+}
+
+- (NSInteger)sampleRate {
+    return _engine->synthesizer.sample_rate();
+}
+
+- (nullable NSData *)synthesizeText:(NSString *)text
+                          voiceURL:(nullable NSURL *)voiceURL
+                           caption:(nullable NSString *)caption
+                      instructions:(nullable NSString *)instructions
+                              seed:(uint64_t)seed
+                             error:(NSError **)error {
+    try {
+        std::lock_guard<std::mutex> lock(_engine->mutex);
+        irodori::Request request;
+        if (!text.UTF8String) throw std::invalid_argument("text is not valid UTF-8");
+        request.text = text.UTF8String;
+        request.caption = caption.UTF8String ?: "";
+        request.style = instructions.UTF8String ?: "";
+        request.seed = seed;
+        const irodori::Voice voice = voiceURL ? _engine->synthesizer.load_voice(file_path(voiceURL)) : irodori::Voice{};
+        const auto result = _engine->synthesizer.synthesize(request, voice);
+        return [NSData dataWithBytes:result.samples.data() length:result.samples.size() * sizeof(float)];
+    } catch (const std::exception & exception) {
+        report_error(error, exception.what());
+    } catch (...) {
+        report_error(error, "Irodori synthesis failed");
+    }
+    return nil;
+}
+
+@end

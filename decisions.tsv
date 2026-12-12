@@ -1,0 +1,11 @@
+ts	phase	decision	why	evidence	result
+2026-12-12T20:37:08Z	design	DiT の行ごとに独立した射影と FFN を移す	可変長とガイダンスの処理を両モデルで維持できる	src/dit.cpp	実機で検証予定
+2026-12-12T20:42:08Z	export	2種類の Q8_0 を変換	参照元と同じ重みで照合する	tools/models.cpp, models/mf.ane/manifest.json, models/v5.ane/manifest.json	両方とも SHA-256 が一致
+2026-12-12T20:42:08Z	plan	演算名のバージョン接頭辞を除いて集計	ios18.conv を conv と比較して対象が0件になった	src/ane.mm	0件はエラーに変更
+2026-12-12T20:43:41Z	device	各モデルで Accelerate と ANE 併用を交互に各5回比較する	同じ文と乱数で合成全体を測る。中央値の差が各系列の範囲を超え、出力と計算計画を確認できたときだけ改善と判定する	ios/main.mm	実機のみ。初回ロードとウォームアップは除外
+2026-12-12T20:46:20Z	device	64行版で両モデルを実測	同じ計算対象を比較し音声を確認した	results/64/mf.json, results/64/v5.json	iPhone Duo で各5回成功。v5 は1文で2400回の予測、MF は192回
+2026-12-12T20:46:20Z	optimization	v5 を192行、MF を128行に広げた。転置を NEON で4行ずつ行う	v5 はガイダンス時に行が増える。実機で予測回数と所要時間を比較する	src/layout.h, tools/export.py	実機で再確認
+2026-12-12T20:51:13Z	device	MF 128行と v5 192行を既定に採用	両モデルで呼び出し回数が減り、64行版の WAV とバイト単位で一致した	tests/device_results.py, results/mf.json, results/v5.json	v5 は合成時間短縮。MF は総時間の差が CPU の測定幅より小さい
+2026-12-12T20:51:13Z	mac	CLI、JSON Lines、Swift 経由で合成	端末と同じ変換結果を使い、呼び出し方の違いも確認する	tests/smoke.py, tests/swift/EngineTests.swift	声の登録、読み上げ、不正な組み合わせの拒否、Swift の2テストに成功
+2026-12-12T20:54:25Z	verification	実機の結果と64行版を再照合	予測回数を減らしても合成結果が変わらないことを確認する	tests/device_results.py, results/64, results	両モデルで cmp と SHA-256 が一致。CPU 版との波形差は docs/device.md に記載
+2026-12-12T20:54:25Z	integration	Swift Package の iOS ビルドと macOS のテストを別々に検証	実機の測定アプリは同じ C++ 本体を直接呼ぶため Swift API も検証する	build/package.log, build/swift.log, tests/swift/EngineTests.swift	iOS arm64 のリリースビルド成功。macOS で合成テスト成功

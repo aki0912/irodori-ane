@@ -1,0 +1,6 @@
+irodori-ane includes the runtime, CLI, and kernel checks from irodori-cpu
+https://github.com/nyosegawa/irodori-cpu/tree/77d1ee09444ff7900011f0d9044e9a7ae2ef1104
+Copyright 2026 Sakasegawa. Licensed under Apache-2.0 (see LICENSE).
+
+This port adds Core ML projections, Apple Accelerate kernels, macOS and
+iOS builds, a model exporter and device checks. Model weights are separate.
