@@ -1,13 +1,13 @@
 # irodori-ane
 
-Apple Silicon の Mac と iPhone で Irodori-TTS の日本語音声を合成します。[irodori-cpu](https://github.com/nyosegawa/irodori-cpu) をベースに、DiT の12層で繰り返す射影とフィードフォワード計算を Core ML に移しました。実行時は Python や GPU を必要としません。
+Apple Silicon の Mac と iPhone で Irodori-TTS の日本語音声を合成します。[irodori-cpu](https://github.com/nyosegawa/irodori-cpu) をベースに、DiT の12層で繰り返す射影とフィードフォワード計算、音声の復号の大部分を Core ML に移しました。実行時は Python や GPU を必要としません。
 
 | モデル名 | 既定のステップ数 | 参照音声 | 話し方の指示 | 声の説明文 |
 |---|---:|---|---|---|
 | `irodori-tts-v5-mf` | 4 | 可 | 可 | 不可 |
 | `irodori-tts-v5` | 40 | 可 | 可 | 可 |
 
-[実機での測定結果と再現手順](docs/device.md) に、iPhone Duo で生成した音声の保存先と測定条件をまとめました。
+iPhone Duo で3.64秒の音声を合成するのに、モデル読み込み後の中央値で v5-mf は0.331秒、v5 は1.821秒かかりました。[実機での測定結果と再現手順](docs/device.md) に、iPhone Duo で生成した音声の保存先と測定条件をまとめました。
 
 ## Mac で読み上げる
 
@@ -35,7 +35,7 @@ echo '{"type":"synthesize","id":"1","voice":"none","text":"こんにちは。","
 
 ## 新しい環境で準備する
 
-macOS 15 以降、Apple Silicon、Xcode、CMake 3.24 以降、uv を使います。次の手順では `SPEECH_MODEL_DIR` を未設定にし、Q8_0 の GGUF と変換結果を `models` に置きます。2モデルの合計は約 4.3 GB です。変換中は別途作業領域が必要です。
+macOS 15 以降、Apple Silicon、Xcode、CMake 3.24 以降、uv を使います。次の手順では `SPEECH_MODEL_DIR` を未設定にし、Q8_0 の GGUF と変換結果を `models` に置きます。共通の復号器を含めた2モデルの合計は約 4.4 GB です。変換中は別途作業領域が必要です。
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
@@ -45,9 +45,12 @@ uv venv --python 3.11
 uv pip install -r requirements.txt
 .venv/bin/python tools/export.py models/mf.gguf
 .venv/bin/python tools/export.py models/v5.gguf
+.venv/bin/python tools/export_codec.py models/mf.gguf
 ```
 
 初回の `pull` は参照元と同じリビジョンの GGUF を取得し、SHA-256 を検証します。変換には Core ML Tools と Xcode を使います。推論時には元の GGUF と対応する `.ane` フォルダの両方が必要です。
+
+既存の変換済みモデルを使う場合は、実行ファイルの更新後に、変換手順の最後の `tools/export_codec.py` だけを実行します。入力には `models/v5.gguf` も使えます。生成される `models/codec.ane`（約101 MiB）は両モデルで共通です。`mf.ane`、`v5.ane` と同じ階層に置くと CLI、worker、Swift で自動的に使われます。すでに起動している worker は再起動してください。`codec.ane` がなければ復号は CPU で動きます。復号器のチェックサムや入出力の形状が合わない場合は読み込み時にエラーになります。
 
 - 独自の配置では、モデル名の代わりに GGUF のパスを指定できます。`--ane DIR` で変換先を選べます。
 - `--cpu` で比較用の Accelerate 版を選べます。Core ML の設定は CPU と Neural Engine の併用です。実際の割り当ては OS が決めます。
@@ -84,7 +87,7 @@ build/ane-check models/v5.gguf models/v5.ane
 swift test -c release -j 2
 ```
 
-`ane-check` は最初と最後の層で、タイル境界を3行超える入力を使い、射影と FFN を GGUF 側の計算と照合します。`smoke.py` は v5 の声の説明文、声の登録、v5-mf のタグと指示、エラー後の worker の応答を確認します。
+`ane-check` は最初と最後の層で、タイル境界を3行超える入力を使い、射影と FFN を GGUF 側の計算と照合します。`codec.ane` があれば、1フレームの入力と分割が必要な33フレームの入力についても CPU 復号と比較します。`smoke.py` は v5 の声の説明文、声の登録、v5-mf のタグと指示、エラー後の worker の応答を確認します。
 
 ## 出典
 
