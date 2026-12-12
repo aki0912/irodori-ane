@@ -18,9 +18,12 @@ public:
 
     /** Called with each stage's output, [T, C] time-major, for checks. */
     using Stage = std::function<void(const std::string & name, const float * x, int64_t t, int64_t c)>;
+    using Sink = std::function<void(const float * samples, int64_t count)>;
 
-    /** The samples of latent[frames, 32], decoded at once: frames * hop of them. */
-    std::vector<float> decode(const std::vector<float> & latent, const Stage & stage = nullptr) const;
+    /** Returns frames * hop samples, or streams them to sink and returns an empty vector.
+     *  Each pointer passed to sink is valid only during that call. */
+    std::vector<float> decode(const std::vector<float> & latent, const Stage & stage = nullptr,
+                              const Sink & sink = {}) const;
 
     /** The latent frames on either side of a frame that its samples depend on. */
     int reach() const { return reach_; }
@@ -39,6 +42,8 @@ private:
     void add_conv(const std::string & name);
     const Conv & conv(const std::string & name) const;
     Snake snake(const std::string & name) const;
+    void count_decoded(size_t block, int64_t rows, int64_t channels) const;
+    std::vector<float> decode_tail(float * x, int64_t rows, const Sink & sink) const;
 
     Ane * ane_;
     const Gguf & m_;

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -78,14 +79,77 @@ Snake Codec::snake(const std::string & name) const {
     return {m_.tensor(name + ".alpha").f32(), m_.tensor(name + ".inv_alpha").f32()};
 }
 
-std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage & stage) const {
+void Codec::count_decoded(size_t block, int64_t rows, int64_t channels) const {
+    const std::string prefix = "codec.dec.blk." + std::to_string(block);
+    for (int j = 0; j < kResidualUnits; j++) {
+        const std::string res = prefix + ".res." + std::to_string(j);
+        count_macs((double) rows * channels * channels * (conv(res + ".conv1").k + conv(res + ".conv2").k));
+    }
+    if (block == 3) count_macs((double) rows * channels * conv("codec.dec.conv_out").k);
+}
+
+std::vector<float> Codec::decode_tail(float * x, int64_t rows, const Sink & sink) const {
+    const Conv & up = conv("codec.dec.blk.2.up");
+    const int64_t rate = rates_[2], final_rate = rates_[3];
+    const auto mid = ane_->decoder_tile(2), last = ane_->decoder_tile(3);
+    const int64_t total = rows * rate;
+    const auto & final_up = conv("codec.dec.blk.3.up");
+    if (up.k != rate * 2 || final_up.in != up.out || final_up.k != final_rate * 2)
+        throw std::runtime_error("unexpected decoder tail dimensions");
+    count_macs((double) total * 2 * up.in * up.out);
+    count_decoded(2, total, up.out);
+    count_macs((double) total * final_rate * 2 * final_up.in * final_up.out);
+    count_decoded(3, total * final_rate, final_up.out);
+
+    const int64_t batch = std::min(total, 4 * mid.size);
+    std::unique_ptr<float[]> expanded(new float[(batch + 4 * rate) * up.out]);
+    std::unique_ptr<float[]> pending(new float[(mid.size + last.size) * up.out]);
+    std::vector<float> samples(sink ? last.size * final_rate : total * final_rate);
+    const Snake activation = snake("codec.dec.blk.2.snake");
+    k_.snake(x, x, rows, up.in, activation.alpha, activation.inv_alpha);
+    int64_t base = 0, written = 0, left = 0, limit = 0;
+    for (int64_t ready = 0; ready < total;) {
+        const auto start = mid.start(ready, total);
+        const auto end = mid.end(start, total);
+        if (start + mid.size > limit) {
+            limit = std::min(total, start + batch);
+            constexpr int64_t transpose_halo = 1;
+            left = std::max<int64_t>(0, start / rate - transpose_halo);
+            const auto right = std::min(rows, (limit + rate - 1) / rate + transpose_halo);
+            k_.conv_transpose(x + left * up.in, right - left, up.w, up.bias, rate, expanded.get());
+        }
+        ane_->decode_tile(2, expanded.get() + (start - left * rate) * up.out, ready - start,
+                          end - ready, pending.get() + (ready - base) * up.out);
+        ready = end;
+        while (written < total) {
+            const auto from = last.start(written, total);
+            if (from + last.size > ready) {
+                std::memmove(pending.get(), pending.get() + (from - base) * up.out,
+                             (ready - from) * up.out * sizeof(float));
+                base = from;
+                break;
+            }
+            const auto until = last.end(from, total);
+            float * output = samples.data() + (sink ? 0 : written * final_rate);
+            ane_->decode_tile(3, pending.get() + (from - base) * up.out, written - from, until - written, output);
+            if (sink) sink(output, (until - written) * final_rate);
+            written = until;
+        }
+    }
+    if (sink) return {};
+    return samples;
+}
+
+std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage & stage, const Sink & sink) const {
     if (latent.size() % latent_dim_ != 0) throw std::runtime_error("the latent is not whole frames");
     int64_t t = (int64_t) latent.size() / latent_dim_;
     const Conv & in_proj = conv("codec.dec.in_proj");
     if (in_proj.in != latent_dim_) throw std::runtime_error("codec.dec.in_proj does not read the latent");
     const Conv & conv_in = conv("codec.dec.conv_in");
+    const auto mid = ane_ && !stage ? ane_->decoder_tile(2).size : 0;
+    const bool windowed = mid && t * rates_[0] * rates_[1] * rates_[2] >= std::max(mid, ane_->decoder_tile(3).size);
     int64_t most = t * std::max(in_proj.out, conv_in.out);
-    for (size_t b = 0, s = 1; b < rates_.size(); b++) {
+    for (size_t b = 0, s = 1; b < (windowed ? 2 : rates_.size()); b++) {
         s *= rates_[b];
         most = std::max(most, t * (int64_t) s * conv("codec.dec.blk." + std::to_string(b) + ".up").out);
     }
@@ -121,6 +185,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         const std::string blk = "codec.dec.blk." + std::to_string(b);
         const Conv & up = conv(blk + ".up");
         if (up.in != c || up.k != 2 * rates_[b]) throw std::runtime_error(blk + ".up does not fit its input or its rate");
+        if (windowed && b == 2) return decode_tail(x, t, sink);
         count_macs((double) t * rates_[b] * 2 * c * up.out);
         const bool accelerate = ane_ && !stage;
         bool decoded = accelerate && b != 2 &&
@@ -134,12 +199,12 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
             decoded = true;
         }
         if (decoded) {
-            for (int j = 0; j < kResidualUnits; j++) {
-                const std::string res = blk + ".res." + std::to_string(j);
-                count_macs((double) t * c * c * (conv(res + ".conv1").k + conv(res + ".conv2").k));
-            }
+            count_decoded(b, t, c);
             if (b == 3) {
-                count_macs((double) t * c * conv("codec.dec.conv_out").k);
+                if (sink) {
+                    sink(x, t);
+                    return {};
+                }
                 return {x, x + t};
             }
             continue;
@@ -161,6 +226,10 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     std::vector<float> samples((size_t) t);
     snake_run(snake("codec.dec.out_snake"), out, x, x, samples.data());
     for (float & s : samples) s = std::tanh(s);
+    if (sink) {
+        sink(samples.data(), (int64_t) samples.size());
+        return {};
+    }
     return samples;
 }
 

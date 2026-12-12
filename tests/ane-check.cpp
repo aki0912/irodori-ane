@@ -55,11 +55,19 @@ int main(int argc, char ** argv) {
         const auto bundle = std::filesystem::canonical(argv[2]).parent_path() / "codec.ane";
         if (std::filesystem::exists(bundle)) {
             Codec cpu(model, kernels), hybrid(model, kernels, &ane);
-            for (int frames : {1, 33}) {
+            for (int frames : {1, 6, 7, 13, 26, 33}) {
                 std::vector<float> latent(frames * cpu.latent_dim());
                 for (float & x : latent) x = normal(rng);
                 const auto before = ane.predictions();
-                compare("decoder", hybrid.decode(latent), cpu.decode(latent));
+                const auto whole = hybrid.decode(latent);
+                compare("decoder", whole, cpu.decode(latent));
+                std::vector<float> streamed;
+                const auto result = hybrid.decode(latent, nullptr, [&](const float * data, int64_t n) {
+                    if (n <= 0) throw std::runtime_error("empty decoder block");
+                    streamed.insert(streamed.end(), data, data + n);
+                });
+                if (!result.empty() || streamed != whole)
+                    throw std::runtime_error("streamed decoder output differs from whole output");
                 if ((ane.predictions() > before) != (frames > 1))
                     throw std::runtime_error("unexpected decoder fallback");
             }

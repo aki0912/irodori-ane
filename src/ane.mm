@@ -175,6 +175,7 @@ Ane::Ane(const Gguf & model, const std::string & directory) {
 }
 Ane::~Ane() = default;
 uint64_t Ane::predictions() const { return impl_->predictions; }
+
 int Ane::tile() const { return impl_->tile; }
 
 std::string Ane::plan() const {
@@ -189,6 +190,47 @@ std::string Ane::plan() const {
     return "MLComputePlan conv preferred ANE " + std::to_string(preferred) + "/" + std::to_string(total);
 }
 
+int64_t Ane::DecoderTile::start(int64_t written, int64_t rows) const {
+    return written ? std::min(rows - size, written - halo) : 0;
+}
+
+int64_t Ane::DecoderTile::end(int64_t start, int64_t rows) const {
+    return start + size == rows ? rows : start + size - halo;
+}
+
+Ane::DecoderTile Ane::decoder_tile(std::size_t index) const {
+    if (impl_->decoder.empty()) return {};
+    const auto & d = impl_->decoder.at(index);
+    return {d.tile, d.halo};
+}
+
+void Ane::decode_tile(std::size_t index, const float * x, int64_t skip, int64_t rows, float * y) {
+    const auto & d = impl_->decoder.at(index);
+    if (skip < 0 || rows < 0 || skip > d.tile || rows > d.tile - skip)
+        throw std::out_of_range("invalid decoder tile interval");
+    const int inputs = d.inputs, outputs = d.outputs;
+    @autoreleasepool {
+        const int tile = d.tile;
+        [d.input getMutableBytesWithHandler:^(void * bytes, NSInteger, NSArray<NSNumber *> * strides) {
+            pack_tile(x, static_cast<__fp16 *>(bytes), tile, inputs, tile,
+                      strides[1].intValue, strides[3].intValue);
+        }];
+        NSError * error = nil;
+        auto result = [d.graph.model predictionFromFeatures:d.provider error:&error];
+        MLMultiArray * output = [result featureValueForName:@"y"].multiArrayValue;
+        if (!output) throw failure(d.graph.url.lastPathComponent, error);
+        impl_->predictions++;
+        [output getBytesWithHandler:^(const void * bytes, NSInteger) {
+            const int dc = output.strides[1].intValue, dr = output.strides[3].intValue;
+            auto src = static_cast<const __fp16 *>(bytes) + skip * d.rate * dr;
+            const int count = static_cast<int>(rows * d.rate);
+            if (outputs == 1) {
+                for (int j = 0; j < count; j++) y[j] = src[j * dr];
+            } else unpack_tile(src, y, count, outputs, dc, dr);
+        }];
+    }
+}
+
 bool Ane::decode_stage(std::size_t index, const float * x, int64_t rows, int64_t channels_in, int64_t channels_out,
                        int64_t rate, float * y) {
     if (impl_->decoder.empty()) return false;
@@ -196,32 +238,12 @@ bool Ane::decode_stage(std::size_t index, const float * x, int64_t rows, int64_t
     if (d.inputs != channels_in || d.outputs != channels_out || rate != d.rate)
         throw std::runtime_error("invalid decoder stage");
     if (rows < d.tile) return false;
-    const int inputs = d.inputs, outputs = d.outputs;
+    const auto tile = decoder_tile(index);
     for (int64_t written = 0; written < rows;) {
-        @autoreleasepool {
-            const int64_t start = written ? std::min(rows - d.tile, written - d.halo) : 0;
-            const int64_t end = start + d.tile == rows ? rows : start + d.tile - d.halo;
-            const int tile = d.tile;
-            [d.input getMutableBytesWithHandler:^(void * bytes, NSInteger, NSArray<NSNumber *> * strides) {
-                pack_tile(x + start * inputs, static_cast<__fp16 *>(bytes), tile, inputs, tile,
-                          strides[1].intValue, strides[3].intValue);
-            }];
-            NSError * error = nil;
-            auto result = [d.graph.model predictionFromFeatures:d.provider error:&error];
-            MLMultiArray * output = [result featureValueForName:@"y"].multiArrayValue;
-            if (!output) throw failure(d.graph.url.lastPathComponent, error);
-            impl_->predictions++;
-            [output getBytesWithHandler:^(const void * bytes, NSInteger) {
-                const int dc = output.strides[1].intValue, dr = output.strides[3].intValue;
-                auto src = static_cast<const __fp16 *>(bytes) + (written - start) * rate * dr;
-                float * dst = y + written * rate * outputs;
-                const int count = static_cast<int>((end - written) * rate);
-                if (outputs == 1) {
-                    for (int j = 0; j < count; j++) dst[j] = src[j * dr];
-                } else unpack_tile(src, dst, count, outputs, dc, dr);
-            }];
-            written = end;
-        }
+        const auto start = tile.start(written, rows);
+        const auto end = tile.end(start, rows);
+        decode_tile(index, x + start * d.inputs, written - start, end - written, y + written * rate * d.outputs);
+        written = end;
     }
     return true;
 }
