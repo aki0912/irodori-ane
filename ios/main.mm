@@ -16,6 +16,13 @@
 #include "synthesizer.h"
 #include "wav.h"
 
+#ifdef IRODORI_REFERENCE
+#define irodori reference
+#include "src/ane.h"
+#include "src/synthesizer.h"
+#undef irodori
+#endif
+
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -108,12 +115,16 @@ NSString *benchmark(NSArray<NSString *> *arguments) {
         if (![scanner scanInteger:&repeats] || !scanner.isAtEnd) throw std::runtime_error("repeat count must be an integer");
     }
     if (!([variant isEqual:@"mf"] || [variant isEqual:@"v5"])) throw std::runtime_error("model must be mf or v5");
-    if (!([backend isEqual:@"ane"] || [backend isEqual:@"cpu"] || [backend isEqual:@"both"])) {
+    bool compare = false;
+#ifdef IRODORI_REFERENCE
+    compare = [backend isEqual:@"compare"];
+#endif
+    if (!compare && !([backend isEqual:@"ane"] || [backend isEqual:@"cpu"] || [backend isEqual:@"both"])) {
         throw std::runtime_error("backend must be ane, cpu or both");
     }
     if (repeats < 1 || repeats > 100) throw std::runtime_error("repeat count must be between 1 and 100");
     NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-    NSURL *reportURL = [documents URLByAppendingPathComponent:[variant stringByAppendingString:@".json"]];
+    NSURL *reportURL = [documents URLByAppendingPathComponent:[variant stringByAppendingString:compare ? @"-compare.json" : @".json"]];
     NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
     NSMutableDictionary *report = [@{ @"variant": variant, @"backend": backend, @"requested_repeats": @(repeats),
         @"rows": rows, @"errors": @0, @"status": @"starting", @"warmup_runs_per_backend": @1,
@@ -138,11 +149,26 @@ NSString *benchmark(NSArray<NSString *> *arguments) {
         std::unique_ptr<irodori::Ane> ane;
         std::unique_ptr<irodori::Synthesizer> cpuEngine, aneEngine;
         NSArray<NSString *> *backends = [backend isEqual:@"both"] ? @[ @"cpu", @"ane" ] : @[ backend ];
+        NSURL *bundleURL = [modelDirectory URLByAppendingPathComponent:[variant stringByAppendingString:@".ane"] isDirectory:YES];
+#ifdef IRODORI_REFERENCE
+        std::unique_ptr<reference::Gguf> previous;
+        std::unique_ptr<reference::Ane> previousANE;
+        std::unique_ptr<reference::Synthesizer> previousEngine;
+        auto oldKernels = reference::select_kernels(reference::Precision::F32);
+        if (compare) {
+            backends = @[@"old", @"new"];
+            report[@"reference_commit"] = @(IRODORI_REFERENCE);
+            reference::set_threads(2);
+            previous = std::make_unique<reference::Gguf>(modelURL.path.UTF8String);
+            previousANE = std::make_unique<reference::Ane>(*previous, bundleURL.path.UTF8String);
+            previousEngine = std::make_unique<reference::Synthesizer>(*previous, oldKernels, previousANE.get());
+        }
+#endif
         for (NSString *name in backends) {
+            if ([name isEqual:@"old"]) continue;
             if ([name isEqual:@"cpu"]) {
                 cpuEngine = std::make_unique<irodori::Synthesizer>(model, kernels);
             } else {
-                NSURL *bundleURL = [modelDirectory URLByAppendingPathComponent:[variant stringByAppendingString:@".ane"] isDirectory:YES];
                 ane = std::make_unique<irodori::Ane>(model, std::string(bundleURL.path.UTF8String));
                 aneEngine = std::make_unique<irodori::Synthesizer>(model, kernels, ane.get());
                 report[@"compute_plan"] = @(ane->plan().c_str());
@@ -154,86 +180,94 @@ NSString *benchmark(NSArray<NSString *> *arguments) {
         report[@"memory_after_loading"] = memory();
         irodori::Request request;
         request.text = "おはようございます。今日はいい天気ですね。";
+        if (arguments.count > 4) request.text = arguments[4].UTF8String;
         request.seed = 42;
         report[@"text"] = @(request.text.c_str());
         report[@"seed"] = @(request.seed);
         report[@"steps"] = @(cpuEngine ? cpuEngine->default_steps() : aneEngine->default_steps());
-        const irodori::Voice voice{};
-        std::vector<float> cpuReference;
-        for (NSString *name in backends) {
-            irodori::Synthesizer &engine = [name isEqual:@"cpu"] ? *cpuEngine : *aneEngine;
-            log_json(@{ @"event": @"warmup_started", @"backend": name });
-            auto result = engine.synthesize(request, voice);
-            validate(result.samples);
-            log_json(@{ @"event": @"warmup_finished", @"backend": name });
-        }
+        std::vector<float> referenceAudio;
+        auto run = [&](NSString *name, auto &engine, auto *accelerator, const auto &input, NSInteger iteration) {
+            if (engine.default_steps() != [report[@"steps"] intValue]) throw std::runtime_error("step mismatch");
+            uint64_t before = accelerator ? accelerator->predictions() : 0;
+            NSString *thermalBefore = thermal();
+            NSDictionary *memoryBefore = memory();
+            double cpuStart = cpu_seconds();
+            auto start = Clock::now();
+            auto result = engine.synthesize(input, {});
+            double elapsed = seconds(start);
+            double consumedCPU = cpu_seconds() - cpuStart;
+            uint64_t predictions = accelerator ? accelerator->predictions() - before : 0;
+            NSDictionary *audio = validate(result.samples);
+            if (accelerator && predictions == 0) throw std::runtime_error("ANE backend made no predictions");
+            if (iteration == 0) return;
+            NSMutableDictionary *stages = [NSMutableDictionary dictionary];
+            for (int stage = 0; stage < irodori::kStages; ++stage) {
+                stages[@(irodori::kStageNames[stage])] = @{
+                    @"seconds": @(result.stages.seconds[stage]), @"macs": @(result.stages.macs[stage]) };
+            }
+            double audioSeconds = static_cast<double>(result.samples.size()) / engine.sample_rate();
+            NSMutableDictionary *row = [@{ @"status": @"ok", @"backend": name, @"iteration": @(iteration),
+                @"synthesis_seconds": @(elapsed), @"process_cpu_seconds": @(consumedCPU),
+                @"audio_seconds": @(audioSeconds), @"rtf": @(elapsed / audioSeconds),
+                @"sample_count": @(result.samples.size()), @"sample_rate": @(engine.sample_rate()),
+                @"frames": @(result.frames), @"tokens": @(result.tokens), @"predictions": @(predictions),
+                @"thermal_before": thermalBefore, @"thermal_after": thermal(),
+                @"memory_before": memoryBefore, @"memory_after": memory(), @"audio_validation": audio,
+                @"text_seconds": @(result.text_seconds), @"sampling_seconds": @(result.sampling_seconds),
+                @"codec_seconds": @(result.codec_seconds), @"stages": stages } mutableCopy];
+            if (backends.count == 2 && [name isEqual:backends.firstObject]) referenceAudio = result.samples;
+            if (backends.count == 2 && [name isEqual:backends.lastObject]) {
+                row[compare ? @"matches_old_sample_count" : @"matches_cpu_sample_count"] = @(referenceAudio.size() == result.samples.size());
+                if (referenceAudio.size() == result.samples.size()) {
+                    double signal = 0, noise = 0;
+                    for (size_t sample = 0; sample < referenceAudio.size(); ++sample) {
+                        double expected = referenceAudio[sample];
+                        double difference = expected - result.samples[sample];
+                        signal += expected * expected;
+                        noise += difference * difference;
+                    }
+                    row[compare ? @"identical_to_old" : @"identical_to_cpu"] = @(noise == 0);
+                    if (noise > 0) row[@"waveform_snr_db"] = @(10 * std::log10(signal / noise));
+                }
+            }
+            NSString *filename = [NSString stringWithFormat:@"%@-%@.wav", variant, name];
+            NSURL *wavURL = [documents URLByAppendingPathComponent:filename];
+            irodori::write_wav(wavURL.path.UTF8String, result.samples, engine.sample_rate());
+            auto written = irodori::read_wav(wavURL.path.UTF8String);
+            if (written.samples.size() != result.samples.size() || written.sample_rate != engine.sample_rate()) {
+                throw std::runtime_error("written WAV does not match synthesis");
+            }
+            validate(written.samples);
+            [rows addObject:row];
+            save(report, reportURL);
+            log_json(row);
+        };
         report[@"status"] = @"running";
         save(report, reportURL);
-        for (NSInteger iteration = 0; iteration < repeats; ++iteration) {
+        for (NSInteger iteration = 0; iteration <= repeats; ++iteration) {
             for (NSString *name in backends) {
                 @autoreleasepool {
-                    irodori::Synthesizer &engine = [name isEqual:@"cpu"] ? *cpuEngine : *aneEngine;
-                    BOOL usesANE = [name isEqual:@"ane"];
-                    uint64_t before = usesANE ? ane->predictions() : 0;
-                    NSString *thermalBefore = thermal();
-                    NSDictionary *memoryBefore = memory();
-                    double cpuStart = cpu_seconds();
-                    auto start = Clock::now();
-                    auto result = engine.synthesize(request, voice);
-                    double elapsed = seconds(start);
-                    double consumedCPU = cpu_seconds() - cpuStart;
-                    uint64_t predictions = usesANE ? ane->predictions() - before : 0;
-                    NSDictionary *audio = validate(result.samples);
-                    if (usesANE && predictions == 0) throw std::runtime_error("ANE backend made no predictions");
-                    NSMutableDictionary *stages = [NSMutableDictionary dictionary];
-                    for (int stage = 0; stage < irodori::kStages; ++stage) {
-                        stages[@(irodori::kStageNames[stage])] = @{
-                            @"seconds": @(result.stages.seconds[stage]), @"macs": @(result.stages.macs[stage]) };
+#ifdef IRODORI_REFERENCE
+                    if ([name isEqual:@"old"]) {
+                        reference::Request oldRequest;
+                        oldRequest.text = request.text;
+                        oldRequest.seed = request.seed;
+                        run(name, *previousEngine, previousANE.get(), oldRequest, iteration);
+                        continue;
                     }
-                    double audioSeconds = static_cast<double>(result.samples.size()) / engine.sample_rate();
-                    NSMutableDictionary *row = [@{ @"status": @"ok", @"backend": name, @"iteration": @(iteration + 1),
-                        @"synthesis_seconds": @(elapsed), @"process_cpu_seconds": @(consumedCPU),
-                        @"audio_seconds": @(audioSeconds), @"rtf": @(elapsed / audioSeconds),
-                        @"sample_count": @(result.samples.size()), @"sample_rate": @(engine.sample_rate()),
-                        @"frames": @(result.frames), @"tokens": @(result.tokens), @"predictions": @(predictions),
-                        @"thermal_before": thermalBefore, @"thermal_after": thermal(),
-                        @"memory_before": memoryBefore, @"memory_after": memory(), @"audio_validation": audio,
-                        @"text_seconds": @(result.text_seconds), @"sampling_seconds": @(result.sampling_seconds),
-                        @"codec_seconds": @(result.codec_seconds), @"stages": stages } mutableCopy];
-                    if (!usesANE && cpuReference.empty()) cpuReference = result.samples;
-                    if (usesANE && !cpuReference.empty()) {
-                        row[@"matches_cpu_sample_count"] = @(cpuReference.size() == result.samples.size());
-                        if (cpuReference.size() == result.samples.size()) {
-                            double signal = 0, noise = 0;
-                            for (size_t sample = 0; sample < cpuReference.size(); ++sample) {
-                                double expected = cpuReference[sample];
-                                double difference = expected - result.samples[sample];
-                                signal += expected * expected;
-                                noise += difference * difference;
-                            }
-                            row[@"identical_to_cpu"] = @(noise == 0);
-                            if (noise > 0) row[@"waveform_snr_db"] = @(10 * std::log10(signal / noise));
-                        }
-                    }
-                    NSString *filename = [NSString stringWithFormat:@"%@-%@.wav", variant, name];
-                    NSURL *wavURL = [documents URLByAppendingPathComponent:filename];
-                    irodori::write_wav(wavURL.path.UTF8String, result.samples, engine.sample_rate());
-                    auto written = irodori::read_wav(wavURL.path.UTF8String);
-                    if (written.samples.size() != result.samples.size() || written.sample_rate != engine.sample_rate()) {
-                        throw std::runtime_error("written WAV does not match synthesis");
-                    }
-                    validate(written.samples);
-                    [rows addObject:row];
-                    save(report, reportURL);
-                    log_json(row);
+#endif
+                    if ([name isEqual:@"cpu"]) run(name, *cpuEngine, static_cast<irodori::Ane *>(nullptr), request, iteration);
+                    else run(name, *aneEngine, ane.get(), request, iteration);
                 }
             }
         }
-        report[@"summary"] = @{ @"cpu": summary(rows, @"cpu"), @"ane": summary(rows, @"ane") };
+        report[@"summary"] = compare
+            ? @{ @"old": summary(rows, @"old"), @"new": summary(rows, @"new") }
+            : @{ @"cpu": summary(rows, @"cpu"), @"ane": summary(rows, @"ane") };
         report[@"status"] = @"complete";
         save(report, reportURL);
         log_json(@{ @"event": @"complete", @"variant": variant, @"summary": report[@"summary"] });
-        return [NSString stringWithFormat:@"Completed %@. Results saved to %@.json.", variant, variant];
+        return [NSString stringWithFormat:@"Completed %@. Results saved to %@.", variant, reportURL.lastPathComponent];
     } catch (const std::exception &error) {
         report[@"errors"] = @([report[@"errors"] integerValue] + 1);
         report[@"status"] = @"failed";

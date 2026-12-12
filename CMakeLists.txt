@@ -21,6 +21,26 @@ target_link_libraries(irodori PUBLIC "-framework Accelerate" "-framework Foundat
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_executable(IrodoriBench MACOSX_BUNDLE ios/main.mm)
     target_compile_options(IrodoriBench PRIVATE -fobjc-arc)
+    option(IRODORI_REFERENCE "Compare the current engine to the first ANE release on iOS" OFF)
+    if(IRODORI_REFERENCE)
+        set(reference_commit "98eb3e78f8f5bf7d132206f6b2deb1e63862f11d")
+        set(base "${CMAKE_CURRENT_BINARY_DIR}/reference-${reference_commit}")
+        file(MAKE_DIRECTORY "${base}")
+        execute_process(COMMAND git archive ${reference_commit} src
+                        COMMAND tar -xf - -C "${base}"
+                        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                        COMMAND_ERROR_IS_FATAL ANY)
+        get_target_property(sources irodori SOURCES)
+        list(TRANSFORM sources PREPEND "${base}/")
+        add_library(reference STATIC ${sources})
+        target_include_directories(reference PRIVATE "${base}/src")
+        target_compile_definitions(reference PRIVATE irodori=reference)
+        set_source_files_properties("${base}/src/kernels/accelerate.cpp" PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+fp16")
+        target_compile_options(reference PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+        target_link_libraries(IrodoriBench PRIVATE reference)
+        target_include_directories(IrodoriBench PRIVATE "${base}")
+        target_compile_definitions(IrodoriBench PRIVATE IRODORI_REFERENCE="${reference_commit}")
+    endif()
     target_link_libraries(IrodoriBench PRIVATE irodori "-framework UIKit")
     set_target_properties(IrodoriBench PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist"
         XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER org.irodori.ane.bench
