@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -71,8 +72,10 @@ public:
         StageCounts stages;
     };
 
-    /** The speech of `r` in `voice`; a request the runtime would refuse throws RequestError naming the option. */
-    Result synthesize(const Request & r, const Voice & voice);
+    /** With a sink, delivers the trimmed waveform in order and leaves Result.samples empty.
+     *  The checkpoint may throw before each sampling step and after sampling. */
+    Result synthesize(const Request & r, const Voice & voice, const Codec::Sink & sink = {},
+                      const std::function<void()> & checkpoint = {});
 
     int sample_rate() const { return codec_.sample_rate(); }
     bool meanflow() const { return dit_.meanflow(); }

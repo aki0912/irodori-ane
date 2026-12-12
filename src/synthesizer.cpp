@@ -81,7 +81,8 @@ Voice Synthesizer::load_voice(const std::string & path) const {
     return voice_from_latent(std::vector<float>(t.f32(), t.f32() + t.elements()));
 }
 
-Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voice) {
+Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voice, const Codec::Sink & sink,
+                                             const std::function<void()> & checkpoint) {
     // The request's settings, checked as speech.cpp's Synthesizer::check() checks them, before any work.
     const bool reference = voice.tokens > 0;
     if (r.guidance && meanflow()) throw std::logic_error("a MeanFlow model takes no guidance");
@@ -163,7 +164,8 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
 
     t0 = std::chrono::steady_clock::now();
     scope.emplace(out.stages, Stage::Sampling);
-    x = sampler_.sample(prepared, std::move(x), length.frames, steps, guidance, c.untagged_tokens > 0);
+    x = sampler_.sample(prepared, std::move(x), length.frames, steps, guidance, c.untagged_tokens > 0, checkpoint);
+    if (checkpoint) checkpoint();
     out.sampling_seconds = seconds_since(t0);
 
     int64_t samples = length.samples;
@@ -176,8 +178,18 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     // The samples before the cut depend on no frame beyond the codec's reach past it, so the rest is not decoded.
     const int decoded = std::min(length.frames, (int) ((samples + codec_.hop() - 1) / codec_.hop()) + codec_.reach());
     x.resize((size_t) decoded * latent_dim_);
-    out.samples = codec_.decode(x);
-    out.samples.resize((size_t) samples);
+    if (sink) {
+        int64_t remaining = samples;
+        codec_.decode(x, nullptr, [&](const float * data, int64_t count) {
+            count = std::min(count, remaining);
+            if (count) sink(data, count);
+            remaining -= count;
+        });
+        if (remaining) throw std::logic_error("decoder returned too few samples");
+    } else {
+        out.samples = codec_.decode(x);
+        out.samples.resize((size_t) samples);
+    }
     out.codec_seconds = seconds_since(t0);
     scope.reset();
     return out;

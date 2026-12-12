@@ -23,6 +23,19 @@ NS_ASSUME_NONNULL_BEGIN
                              error:(NSError **)error
     NS_SWIFT_NAME(synthesize(text:voiceURL:caption:instructions:seed:));
 
+/// Delivers owned mono Float32 PCM blocks at sampleRate on the caller's thread.
+/// Do not wait for synthesis on this engine from either callback. Cancellation reports
+/// NSUserCancelledError and the blocks already delivered may form a partial utterance.
+- (BOOL)streamText:(NSString *)text
+          voiceURL:(nullable NSURL *)voiceURL
+           caption:(nullable NSString *)caption
+      instructions:(nullable NSString *)instructions
+              seed:(uint64_t)seed
+      shouldCancel:(BOOL (NS_NOESCAPE ^)(void))shouldCancel
+           receive:(void (NS_NOESCAPE ^)(NSData *pcm))receive
+             error:(NSError **)error
+    NS_SWIFT_NAME(stream(text:voiceURL:caption:instructions:seed:shouldCancel:receive:));
+
 @end
 
 NS_ASSUME_NONNULL_END

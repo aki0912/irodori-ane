@@ -20,16 +20,63 @@ void report_error(NSError ** error, const char * message) {
     *error = [NSError errorWithDomain:@"IrodoriANE" code:1 userInfo:@{NSLocalizedDescriptionKey: description}];
 }
 
+struct Cancelled {};
+
 struct Engine {
     irodori::Gguf model;
     irodori::Kernels kernels;
     irodori::Ane ane;
     irodori::Synthesizer synthesizer;
-    std::mutex mutex;
+    std::recursive_mutex mutex;
+    bool running = false;
 
     Engine(NSURL * modelURL, NSURL * bundleURL)
         : model(file_path(modelURL)), kernels(irodori::select_kernels(irodori::Precision::F32)),
           ane(model, file_path(bundleURL)), synthesizer(model, kernels, &ane) {}
+
+    NSData * run(NSString * text, NSURL * voiceURL, NSString * caption, NSString * instructions, uint64_t seed,
+                 BOOL (^shouldCancel)(void), void (^receive)(NSData *), NSError ** error) {
+        try {
+            std::lock_guard<std::recursive_mutex> lock(mutex);
+            if (running) throw std::logic_error("cannot synthesize recursively on the same engine");
+            running = true;
+            struct Reset {
+                bool & flag;
+                ~Reset() { flag = false; }
+            } reset{running};
+
+            auto checkpoint = [&] {
+                if (shouldCancel && shouldCancel()) throw Cancelled{};
+            };
+            checkpoint();
+            irodori::Request request;
+            if (!text.UTF8String) throw std::invalid_argument("text is not valid UTF-8");
+            request.text = text.UTF8String;
+            request.caption = caption.UTF8String ?: "";
+            request.style = instructions.UTF8String ?: "";
+            request.seed = seed;
+            const auto voice = voiceURL ? synthesizer.load_voice(file_path(voiceURL)) : irodori::Voice{};
+            if (receive) {
+                synthesizer.synthesize(request, voice, [&](const float * samples, int64_t count) {
+                    checkpoint();
+                    @autoreleasepool {
+                        receive([NSData dataWithBytes:samples length:count * sizeof(float)]);
+                    }
+                    checkpoint();
+                }, checkpoint);
+                return [NSData data];
+            }
+            const auto result = synthesizer.synthesize(request, voice);
+            return [NSData dataWithBytes:result.samples.data() length:result.samples.size() * sizeof(float)];
+        } catch (const Cancelled &) {
+            if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSUserCancelledError userInfo:nil];
+        } catch (const std::exception & exception) {
+            report_error(error, exception.what());
+        } catch (...) {
+            report_error(error, "Irodori synthesis failed");
+        }
+        return nil;
+    }
 };
 
 }
@@ -63,23 +110,18 @@ struct Engine {
                       instructions:(nullable NSString *)instructions
                               seed:(uint64_t)seed
                              error:(NSError **)error {
-    try {
-        std::lock_guard<std::mutex> lock(_engine->mutex);
-        irodori::Request request;
-        if (!text.UTF8String) throw std::invalid_argument("text is not valid UTF-8");
-        request.text = text.UTF8String;
-        request.caption = caption.UTF8String ?: "";
-        request.style = instructions.UTF8String ?: "";
-        request.seed = seed;
-        const irodori::Voice voice = voiceURL ? _engine->synthesizer.load_voice(file_path(voiceURL)) : irodori::Voice{};
-        const auto result = _engine->synthesizer.synthesize(request, voice);
-        return [NSData dataWithBytes:result.samples.data() length:result.samples.size() * sizeof(float)];
-    } catch (const std::exception & exception) {
-        report_error(error, exception.what());
-    } catch (...) {
-        report_error(error, "Irodori synthesis failed");
-    }
-    return nil;
+    return _engine->run(text, voiceURL, caption, instructions, seed, nil, nil, error);
+}
+
+- (BOOL)streamText:(NSString *)text
+          voiceURL:(nullable NSURL *)voiceURL
+           caption:(nullable NSString *)caption
+      instructions:(nullable NSString *)instructions
+              seed:(uint64_t)seed
+      shouldCancel:(BOOL (NS_NOESCAPE ^)(void))shouldCancel
+           receive:(void (NS_NOESCAPE ^)(NSData *))receive
+             error:(NSError **)error {
+    return _engine->run(text, voiceURL, caption, instructions, seed, shouldCancel, receive, error) != nil;
 }
 
 @end
