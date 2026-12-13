@@ -108,6 +108,17 @@ func readAloud(models: URL) throws -> Data {
 
 戻り値はモノラル Float32 の生 PCM です。サンプルレートは `engine.sampleRate` で取得します。`voiceURL` は `.voice.gguf` を指します。`caption` は参照音声を指定しない v5 で使えます。初期化と合成は同期処理なので、メインスレッドの外で実行します。複数の文を読むときは同じインスタンスを再利用してください。
 
+### 参照音声を登録する
+
+WAV から再利用できる声を作るには、メインスレッドの外で次の処理を一度実行します。出力先には新しいファイル名を指定してください。
+
+```swift
+try IrodoriEngine.makeVoice(modelURL: models.appendingPathComponent("mf.gguf"),
+                            referenceURL: recordingURL, destinationURL: voiceURL)
+```
+
+次の合成から、保存した `.voice.gguf` の URL を `synthesize` または `stream` の `voiceURL` に渡します。声の作成には GGUF 内のエンコーダーを使います。同じコーデックを持つモデル間で声を共有できます。自分の声か使用許可を得た録音を使い、変換データも録音と同様に管理してください。
+
 ### 再生用の PCM を順に受け取る
 
 `stream` を使うと、全文のサンプリングが終わった後、復号できた部分から再生キューに渡せます。既存の `synthesize` でも復号時のメモリ使用量が減ります。モデルの再変換は不要です。

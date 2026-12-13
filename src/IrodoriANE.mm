@@ -2,6 +2,7 @@
 
 #include "ane.h"
 #include "synthesizer.h"
+#include "voice-file.h"
 
 #include <memory>
 #include <mutex>
@@ -102,6 +103,31 @@ struct Engine {
 
 - (NSInteger)sampleRate {
     return _engine->synthesizer.sample_rate();
+}
+
++ (BOOL)makeVoiceWithModelURL:(NSURL *)modelURL
+                referenceURL:(NSURL *)referenceURL
+              destinationURL:(NSURL *)destinationURL
+                       error:(NSError **)error {
+    NSURL * temporaryURL = nil;
+    try {
+        const auto modelPath = file_path(modelURL);
+        const auto referencePath = file_path(referenceURL);
+        file_path(destinationURL);
+        const irodori::Gguf model(modelPath);
+        const auto kernels = irodori::select_kernels(irodori::Precision::F32);
+        const irodori::VoiceRecipe recipe{{referencePath}, irodori::model_lufs(model)};
+        temporaryURL = [[destinationURL URLByDeletingLastPathComponent]
+            URLByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"voice.gguf"]];
+        irodori::make_voice_file(model, kernels, recipe, file_path(temporaryURL));
+        if ([NSFileManager.defaultManager moveItemAtURL:temporaryURL toURL:destinationURL error:error]) return YES;
+    } catch (const std::exception & exception) {
+        report_error(error, exception.what());
+    } catch (...) {
+        report_error(error, "Irodori voice creation failed");
+    }
+    if (temporaryURL) [NSFileManager.defaultManager removeItemAtURL:temporaryURL error:nullptr];
+    return NO;
 }
 
 - (nullable NSData *)synthesizeText:(NSString *)text

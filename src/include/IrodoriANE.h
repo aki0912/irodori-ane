@@ -12,6 +12,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)init NS_UNAVAILABLE;
 + (instancetype)new NS_UNAVAILABLE;
 
++ (BOOL)makeVoiceWithModelURL:(NSURL *)modelURL
+                referenceURL:(NSURL *)referenceURL
+              destinationURL:(NSURL *)destinationURL
+                       error:(NSError **)error
+    NS_SWIFT_NAME(makeVoice(modelURL:referenceURL:destinationURL:));
+
 @property(nonatomic, readonly) NSInteger sampleRate;
 
 /// Returns mono PCM samples as native float32 values. Calls on one engine serialize.

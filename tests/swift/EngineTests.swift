@@ -9,6 +9,23 @@ final class EngineTests: XCTestCase {
                                                bundleURL: root.appendingPathComponent("mf.ane")))
     }
 
+    func testVoiceCreationRejectsMissingModelAndRemoteURLs() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = root.appendingPathComponent("missing.gguf")
+        let reference = root.appendingPathComponent("reference.wav")
+        let destination = root.appendingPathComponent("saved.voice.gguf")
+        let remote = try XCTUnwrap(URL(string: "https://example.com/audio.wav"))
+        XCTAssertThrowsError(try IrodoriEngine.makeVoice(modelURL: model, referenceURL: reference,
+                                                        destinationURL: destination))
+        XCTAssertThrowsError(try IrodoriEngine.makeVoice(modelURL: remote, referenceURL: reference,
+                                                        destinationURL: destination))
+        XCTAssertThrowsError(try IrodoriEngine.makeVoice(modelURL: model, referenceURL: remote,
+                                                        destinationURL: destination))
+        XCTAssertThrowsError(try IrodoriEngine.makeVoice(modelURL: model, referenceURL: reference,
+                                                        destinationURL: remote))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+    }
+
     func testSynthesis() throws {
         let root = URL(fileURLWithPath: "models", isDirectory: true)
         let model = root.appendingPathComponent("mf.gguf")
@@ -26,6 +43,35 @@ final class EngineTests: XCTestCase {
             XCTAssertTrue(samples.allSatisfy { $0.isFinite })
             XCTAssertTrue(samples.contains { abs($0) > 0.001 })
         }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reference = directory.appendingPathComponent("reference.wav")
+        let voice = directory.appendingPathComponent("saved.voice.gguf")
+        try referenceWAV(pcm, sampleRate: engine.sampleRate).write(to: reference)
+        try IrodoriEngine.makeVoice(modelURL: model, referenceURL: reference, destinationURL: voice)
+        let saved = try Data(contentsOf: voice)
+        XCTAssertEqual(saved.prefix(4), Data("GGUF".utf8))
+        let cloned = try engine.synthesize(text: "おはよう。", voiceURL: voice, caption: nil,
+                                           instructions: nil, seed: 42)
+        XCTAssertNotEqual(cloned, pcm)
+        cloned.withUnsafeBytes { buffer in
+            let samples = buffer.bindMemory(to: Float.self)
+            XCTAssertGreaterThan(samples.count, 4800)
+            XCTAssertTrue(samples.allSatisfy { $0.isFinite })
+            XCTAssertTrue(samples.contains { abs($0) > 0.001 })
+        }
+        let malformed = directory.appendingPathComponent("invalid.wav")
+        try Data("invalid audio".utf8).write(to: malformed)
+        let failed = directory.appendingPathComponent("failed.voice.gguf")
+        XCTAssertThrowsError(try IrodoriEngine.makeVoice(modelURL: model, referenceURL: malformed,
+                                                        destinationURL: failed))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: failed.path))
+        XCTAssertThrowsError(try IrodoriEngine.makeVoice(modelURL: model, referenceURL: reference,
+                                                        destinationURL: voice))
+        XCTAssertEqual(try Data(contentsOf: voice), saved)
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: directory.path)),
+                       Set(["reference.wav", "saved.voice.gguf", "invalid.wav"]))
     }
 
     func testStreamingAndCancellation() throws {
@@ -80,4 +126,32 @@ final class EngineTests: XCTestCase {
         let whole = try engine.synthesize(text: text, voiceURL: nil, caption: nil, instructions: nil, seed: 42)
         XCTAssertEqual(Data(blocks.joined()), whole)
     }
+}
+
+private func referenceWAV(_ pcm: Data, sampleRate: Int) -> Data {
+    var samples = Data()
+    pcm.withUnsafeBytes { buffer in
+        for sample in buffer.bindMemory(to: Float.self) {
+            var value = Int16((max(-1, min(1, sample)) * 32767).rounded()).littleEndian
+            withUnsafeBytes(of: &value) { samples.append(contentsOf: $0) }
+        }
+    }
+    var wav = Data("RIFF".utf8)
+    func append<T: FixedWidthInteger>(_ value: T) {
+        var littleEndian = value.littleEndian
+        withUnsafeBytes(of: &littleEndian) { wav.append(contentsOf: $0) }
+    }
+    append(UInt32(36 + samples.count))
+    wav.append(contentsOf: "WAVEfmt ".utf8)
+    append(UInt32(16))
+    append(UInt16(1))
+    append(UInt16(1))
+    append(UInt32(sampleRate))
+    append(UInt32(sampleRate * 2))
+    append(UInt16(2))
+    append(UInt16(16))
+    wav.append(contentsOf: "data".utf8)
+    append(UInt32(samples.count))
+    wav.append(samples)
+    return wav
 }
