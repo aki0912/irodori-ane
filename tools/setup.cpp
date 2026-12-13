@@ -5,11 +5,13 @@
 #include "synthesizer.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
+#include <stdio.h>
 #include <sys/file.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -33,6 +35,7 @@ struct Bundle { std::string key; CatalogFile archive; std::vector<Member> files;
 const Bundle bundles[] = {
 #include "bundles.inc"
 };
+#include "codec-v4.inc"
 
 const Bundle & bundle(const std::string & key) {
     for (const auto & b : bundles) if (b.key == key) return b;
@@ -82,16 +85,31 @@ struct SetupStage {
 void install_bundle(const fs::path & root, const SetupStage & stage, const fs::path & from, const Bundle & b) {
     const auto out = root / (b.key + ".ane");
     if (valid(out, b, true)) return;
-    if (fs::exists(out) || fs::is_symlink(out))
+    const bool upgrade = b.key == "codec" && valid(out, original_codec, true);
+    if (!upgrade && (fs::exists(out) || fs::is_symlink(out)))
         throw std::runtime_error("unexpected contents in " + out.string() + ", move it aside and run setup again");
     const auto & zip = b.archive;
-    const std::string base = "https://github.com/aki0912/irodori-ane/releases/download/coreml-v4/";
-    const auto src = from.empty() ? fetch_file(root / ".downloads" / zip.file, zip, base + zip.file) : from / zip.file;
+    const std::string tag = b.key == "codec" ? "coreml-v4.1" : "coreml-v4";
+    const auto url = "https://github.com/aki0912/irodori-ane/releases/download/" + tag + "/" + zip.file;
+    const auto src = from.empty() ? fetch_file(root / ".downloads" / tag / zip.file, zip, url) : from / zip.file;
     if (!matches(src, zip.size, zip.sha256, true)) throw std::runtime_error("invalid archive: " + src.string());
     if (run({"ditto", "-x", "-k", src.string(), stage.path.string()}, false).code ||
         !valid(stage.path / out.filename(), b, true))
         throw std::runtime_error("invalid extracted model: " + zip.file);
-    fs::rename(stage.path / out.filename(), out);
+    const auto staged = stage.path / out.filename();
+    if (upgrade) {
+        const auto backup = root / "codec-before-0.3.0.ane";
+        if (renamex_np(staged.c_str(), backup.c_str(), RENAME_EXCL))
+            throw fs::filesystem_error("cannot reserve codec backup", backup, {errno, std::generic_category()});
+        if (renamex_np(out.c_str(), backup.c_str(), RENAME_SWAP)) {
+            const std::error_code error(errno, std::generic_category());
+            fs::rename(backup, staged);
+            throw fs::filesystem_error("cannot upgrade codec", out, error);
+        }
+        std::cout << "Previous codec saved in " << backup.string() << std::endl;
+    } else {
+        fs::rename(staged, out);
+    }
     if (from.empty()) fs::remove(src);
 }
 

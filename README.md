@@ -61,12 +61,22 @@ irodori-ane say --voice speaker.voice.gguf "おかえりなさい。" -o greetin
 
 `doctor` と `bench` は既定で v5-mf を使います。v5 だけを確認するには `--model v5`、両方を確認するには `--all` を付けます。複数の文章を続けて合成する場合、[worker](docs/development.md#mac-で読み上げる) を起動しておくと、モデルを毎回読み込まずに済みます。
 
-ダウンロードが中断したら、同じ `setup` コマンドで再開できます。破損したファイルがある場合は、エラーに表示されたファイルやフォルダを別の場所に移してから、もう一度実行してください。CLI の更新には `brew update` と `brew upgrade aki0912/tap/irodori-ane` を使います。
+ダウンロードが中断したら、同じ `setup` コマンドで再開できます。破損したファイルがある場合は、エラーに表示されたファイルやフォルダを別の場所に移してから、もう一度実行してください。
+
+### 0.2.0 から更新する
+
+```sh
+brew update
+brew upgrade aki0912/tap/irodori-ane
+irodori-ane setup
+```
+
+0.3.0 は共通の復号器を更新します。v5-mf を導入済みの場合、追加のダウンロードは約101 MB です。v5 だけを使う場合は最後に `irodori-ane setup --model v5` を実行します。旧版の復号器はモデル保存先に `codec-before-0.3.0.ane` として残ります。
 
 ## 配布ファイルと開発資料
 
 - [Homebrew tap](https://github.com/aki0912/homebrew-tap) で Mac 向け CLI を配布しています。
-- [GitHub Releases](https://github.com/aki0912/irodori-ane/releases/tag/coreml-v4) に変換済みの Core ML モデル3点を掲載しています。`setup` はこれらに加えて、Hugging Face から対応する [v5-mf](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF) または [v5](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF) の Q8_0 GGUF を取得します。
+- GitHub Releases で[共通の復号器](https://github.com/aki0912/irodori-ane/releases/tag/coreml-v4.1)と[両モデルの DiT](https://github.com/aki0912/irodori-ane/releases/tag/coreml-v4) を配布しています。`setup` はこれらに加えて、Hugging Face から対応する [v5-mf](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF) または [v5](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF) の Q8_0 GGUF を取得します。
 - [開発ガイド](docs/development.md) では、ソースからのビルド、モデル変換、Swift での利用方法を説明しています。iOS 18 以降にも対応しています。
 - [iPhone での測定結果](docs/device.md) には、合成速度、精度、測定条件を記録しています。
 

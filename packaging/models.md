@@ -4,6 +4,8 @@
 
 [**irodori-ane**](https://github.com/aki0912/irodori-ane) で日本語の音声を合成するための非公式な変換版です。Apple Silicon 搭載 Mac と iPhone を対象にしています。モデル名は v5-mf と v5、変換形式のバージョンは v4 です。
 
+このリリースでは共通の `codec.ane.zip` を更新しました。12倍と10倍のアップサンプリングを FP16 の畳み込みと並べ替えに変えました。`mf.ane.zip` と `v5.ane.zip` は従来の [coreml-v4](https://github.com/aki0912/irodori-ane/releases/tag/coreml-v4) を使います。
+
 ## Mac で使う
 
 macOS 15 以降の Apple Silicon 搭載 Mac で、Homebrew から CLI をインストールします。
@@ -14,7 +16,7 @@ irodori-ane setup
 irodori-ane say "おはようございます。" -o hello.wav
 ```
 
-最初のセットアップでは v5-mf と共通の復号器を取得します。v5 を追加する場合は `irodori-ane setup --model v5` を実行してください。CLI はダウンロード時に SHA-256 を照合し、端末で合成を試します。音声や入力文を送信する必要はありません。
+0.2.0 をお使いの場合は `brew update` と `brew upgrade aki0912/tap/irodori-ane` の後に `irodori-ane setup` を実行します。最初のセットアップでは v5-mf と共通の復号器を取得します。v5 を追加する場合は `irodori-ane setup --model v5` を実行してください。CLI はダウンロード時に SHA-256 を照合し、端末で合成を試します。音声や入力文を送信する必要はありません。
 
 ## 配布ファイル
 
@@ -24,7 +26,7 @@ irodori-ane say "おはようございます。" -o hello.wav
 | `v5.ane.zip` | v5 の DiT、40ステップ | [v5-Small-GGUF](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF/tree/2ee8d8a2446038ea34ef09d55f5c0ad51251af33) |
 | `codec.ane.zip` | 共通の音声復号器 | 上記のどちらでも使用可 |
 
-ZIP にはコンパイル済み Core ML モデル（`.mlmodelc`）、対応する重みや入力形状を示す `manifest.json`、出典とライセンスを収録しています。[SHA256SUMS](https://github.com/aki0912/irodori-ane/releases/download/coreml-v4/SHA256SUMS) で各 ZIP を確認できます。テキスト処理などには別途 GGUF が必要です。これらの ZIP だけでは音声を合成できません。
+ZIP にはコンパイル済み Core ML モデル（`.mlmodelc`）、対応する重みや入力形状を示す `manifest.json`、出典とライセンスを収録しています。[SHA256SUMS](https://github.com/aki0912/irodori-ane/releases/download/coreml-v4.1/SHA256SUMS) で各 ZIP を確認できます。テキスト処理などには別途 GGUF が必要です。これらの ZIP だけでは音声を合成できません。
 
 ## 変換方法と制約
 

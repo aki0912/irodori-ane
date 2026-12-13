@@ -19,7 +19,7 @@ v5-mf と v5 は同じ `codec.ane` を使います。新しい実行ファイル
 .venv/bin/python tools/export_codec.py models/mf.gguf
 ```
 
-`models/v5.gguf` からも変換できます。12倍と10倍の転置畳み込みを FP16 の畳み込みと並べ替えに置き換え、`manifest.json` に `"upsampling": "phase"` を記録します。既存の v4 の `mf.ane` と `v5.ane` はそのまま使えます。配布済みの `coreml-v4` にこの変換は含まれません。
+`models/v5.gguf` からも変換できます。12倍と10倍の転置畳み込みを FP16 の畳み込みと並べ替えに置き換え、`manifest.json` に `"upsampling": "phase"` を記録します。既存の v4 の `mf.ane` と `v5.ane` はそのまま使えます。Homebrew 版では 0.3.0 の `setup` が `coreml-v4.1` の復号器を取得します。
 
 ## 初期の v4 の精度と速度
 
@@ -169,6 +169,12 @@ tools/package_cli.sh
 最初のコマンドは Python 3.11 以降で動きます。`build-release/models` にモデル別の ZIP と `SHA256SUMS` を作成します。ZIP と中身のハッシュが `tools/bundles.inc` と異なる場合は処理を中断します。新しいモデルを配布する場合は、内容を確認してから `--update-pins` でハッシュを更新し、`tools/setup.cpp` の配布先を新しいタグに変更して CLI を再ビルドしてください。公開済みの ZIP を置き換えると、旧版の CLI で検証に失敗します。
 
 2つ目のコマンドは、Release ビルドの実行ファイルとライセンス一式を `build-release` にまとめ、アーカイブの SHA-256 を出力します。既定はアドホック署名です。Developer ID で署名する場合は `SIGN_IDENTITY` を指定します。このスクリプトは Apple への公証申請を行いません。
+
+0.3.0 では `coreml-v4.1` に復号器と `SHA256SUMS` を掲載し、DiT は `coreml-v4` から引き続き配布します。旧版の `codec.ane.zip` を `previous` に保存すると、新規導入、更新と再実行をオフラインで検証できます。
+
+```sh
+.venv/bin/python tests/upgrade.py build/irodori-ane previous/codec.ane.zip build-release/models models/mf.gguf
+```
 
 ## 出典
 
