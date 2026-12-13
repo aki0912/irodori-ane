@@ -27,6 +27,16 @@ def check(directory):
     v5 = "irodori-tts-v5"
     assert "does not match" in run("say", mf, "--ane", "models/v5.ane", "--text", "テスト",
                                   "-o", wav, expect_error=True)
+    bundle = Path("models/mf.ane")
+    wrong = directory / "wrong.ane"
+    wrong.mkdir()
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    manifest["sha256"] = "0" * 64
+    (wrong / "manifest.json").write_text(json.dumps(manifest))
+    (wrong / "dit.mlmodelc").symlink_to((bundle / "dit.mlmodelc").resolve(), target_is_directory=True)
+    assert "does not match" in run("say", mf, "--ane", wrong, "--text", "ありがとう。",
+                                  "-o", wav, expect_error=True)
+    assert not wav.exists()
     run("say", v5, "--voice-caption", "落ち着いた低い男性の声", "--seed", "42",
         "--threads", "2", "--text", "今日はいい天気ですね。", "-o", wav)
     with wave.open(str(wav)) as f:

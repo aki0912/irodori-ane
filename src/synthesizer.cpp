@@ -3,7 +3,9 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
+#include <utility>
 
 #include "error.h"
 #include "text-normalizer.h"
@@ -63,7 +65,7 @@ Voice Synthesizer::voice_from_latent(const std::vector<float> & latent) const {
     return v;
 }
 
-Voice Synthesizer::load_voice(const std::string & path) const {
+Voice Synthesizer::load_voice(const std::string & path) {
     const Gguf file(path);
     if (file.str("irodori-tts-voice.codec_sha256") != m_.str("irodori-tts.codec.sha256")) {
         throw std::runtime_error(path + " was made with another codec than the model's");
@@ -78,7 +80,16 @@ Voice Synthesizer::load_voice(const std::string & path) const {
     }
     const Tensor & t = file.tensor("latent");
     if (t.ne[0] != latent_dim_) throw std::runtime_error(path + "'s latent does not fit the model");
-    return voice_from_latent(std::vector<float>(t.f32(), t.f32() + t.elements()));
+    // The file may have been replaced between segments at the same path.
+    const float * data = t.f32();
+    const size_t count = (size_t) t.elements();
+    if (!count || last_voice_.latent.size() != count ||
+        std::memcmp(data, last_voice_.latent.data(), count * sizeof(float)) != 0) {
+        std::vector<float> latent(data, data + count);
+        Voice voice = voice_from_latent(latent);
+        last_voice_ = {std::move(latent), std::move(voice)};
+    }
+    return last_voice_.voice;
 }
 
 Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voice, const Codec::Sink & sink,
@@ -129,12 +140,16 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     // A caption is tokenized as it is written, after <s>, as the runtime's caption tokenizer takes it.
     if (!caption.empty()) {
         const std::vector<int32_t> ids_c = text_.ids(caption, caption_max_tokens_, "the voice caption");
-        c.caption = text_.encode(ids_c, Condition::Caption);
+        if (last_caption_.ids != ids_c)
+            last_caption_ = {ids_c, text_.encode(ids_c, Condition::Caption)};
+        c.caption = last_caption_.features;
         c.caption_tokens = (int64_t) ids_c.size();
     }
     if (!style.empty()) {
         const std::vector<int32_t> ids_s = text_.ids(style, style_max_tokens_, "the style caption");
-        c.style = text_.encode(ids_s, Condition::Style);
+        if (last_style_.ids != ids_s)
+            last_style_ = {ids_s, text_.encode(ids_s, Condition::Style)};
+        c.style = last_style_.features;
         c.style_tokens = (int64_t) ids_s.size();
     }
     c.speaker = voice.speaker;

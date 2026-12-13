@@ -193,7 +193,7 @@ int main(int argc, char ** argv) {
         const auto bundle = std::filesystem::path(argv[2]).parent_path() / "codec.ane";
         if (std::filesystem::exists(bundle)) {
             Codec cpu(model, kernels), hybrid(model, kernels, &ane);
-            for (int frames : {1, 6, 7, 13, 23, 24, 25, 26, 33, 101}) {
+            for (int frames : {1, 6, 7, 13, 23, 24, 25, 26, 33, 40, 41, 57, 101, 257}) {
                 std::vector<float> latent(frames * cpu.latent_dim());
                 for (float & x : latent) x = normal(rng);
                 const auto before = ane.predictions();

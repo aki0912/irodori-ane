@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 800 392" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="first-pcm-title first-pcm-desc" id="first-pcm-root">
+<title id="first-pcm-title">最初の音声に必要な順に計算する</title>
+<desc id="first-pcm-desc">3.64 秒の例では、先頭の音声に必要な復号の呼び出しが 11 回から 4 回になる。</desc>
+  <defs>
+      <style>#first-pcm-root { --font-sans: 'Geist', 'Noto Sans JP', 'Hiragino Sans', 'Yu Gothic', Meiryo, system-ui, sans-serif; --font-serif:'Instrument Serif','Noto Serif JP','Hiragino Mincho ProN','Yu Mincho',serif; }
+      #first-pcm-root { font-family: var(--font-sans); color: #2d3142; }
+      #first-pcm-root .diagram-container { max-width:800px;overflow-x:auto;margin:auto }
+      #first-pcm-root text { font-family:'Geist','Noto Sans JP','Hiragino Sans','Yu Gothic',Meiryo,system-ui,sans-serif; }</style>
+  </defs>
+<rect width="800" height="392" fill="#f5f5f5" rx="14"/>
+<text x="27" y="40" text-anchor="start" font-size="22" font-weight="600" fill="#2d3142">従来の v4</text>
+<text x="769" y="40" text-anchor="end" font-size="20" font-weight="650" fill="#4f5d75">最初の PCM まで 11 回</text>
+<rect x="29" y="65" width="52" height="56" rx="6" fill="#5e7a9b"/>
+<text x="55" y="101" text-anchor="middle" font-size="23" font-weight="700" fill="#ffffff">A</text>
+<rect x="88" y="65" width="52" height="56" rx="6" fill="#5e7a9b"/>
+<text x="114" y="101" text-anchor="middle" font-size="23" font-weight="700" fill="#ffffff">A</text>
+<rect x="147" y="65" width="52" height="56" rx="6" fill="#5e7a9b"/>
+<text x="173" y="101" text-anchor="middle" font-size="23" font-weight="700" fill="#ffffff">A</text>
+<rect x="206" y="65" width="52" height="56" rx="6" fill="#5e7a9b"/>
+<text x="232" y="101" text-anchor="middle" font-size="23" font-weight="700" fill="#ffffff">A</text>
+<rect x="265" y="65" width="52" height="56" rx="6" fill="#5e7a9b"/>
+<text x="291" y="101" text-anchor="middle" font-size="23" font-weight="700" fill="#ffffff">A</text>
+<rect x="324" y="65" width="52" height="56" rx="6" fill="#5e7a9b"/>
+<text x="350" y="101" text-anchor="middle" font-size="23" font-weight="700" fill="#ffffff">A</text>
+<rect x="383" y="65" width="52" height="56" rx="6" fill="#2d3142"/>
+<text x="409" y="101" text-anchor="middle" font-size="23" font-weight="700" fill="#ffffff">B</text>
+<rect x="442" y="65" width="52" height="56" rx="6" fill="#2d3142"/>
+<text x="468" y="101" text-anchor="middle" font-size="23" font-weight="700" fill="#ffffff">B</text>
+<rect x="501" y="65" width="52" height="56" rx="6" fill="#2d3142"/>
+<text x="527" y="101" text-anchor="middle" font-size="23" font-weight="700" fill="#ffffff">B</text>
+<rect x="560" y="65" width="52" height="56" rx="6" fill="#2d3142"/>
+<text x="586" y="101" text-anchor="middle" font-size="23" font-weight="700" fill="#ffffff">B</text>
+<rect x="619" y="65" width="52" height="56" rx="6" fill="#bf4520"/>
+<text x="645" y="101" text-anchor="middle" font-size="23" font-weight="700" fill="#ffffff">C</text>
+<path d="M680 93H706m-7 -6l7 6-7 6" fill="none" stroke="#bf4520" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M715 76.8v30.3" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M718 69.8v44.4" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M721 67.2v49.5" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M724 65.3v53.3" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M727 65.5v53.1" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M730 80.6v22.9" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M733 86.3v11.4" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M736 91.8v0.4" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M739 91.8v0.4" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M742 91.8v0.4" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M745 90.7v2.7" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M748 69.7v44.6" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M751 67.4v49.3" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M754 75.3v33.4" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M757 73.3v37.4" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M760 68.0v47.9" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M763 72.2v39.5" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M766 67.9v48.2" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M769 72.4v39.1" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="27" y="184" text-anchor="start" font-size="22" font-weight="600" fill="#2d3142">先頭を優先する v4.1</text>
+<text x="769" y="184" text-anchor="end" font-size="20" font-weight="650" fill="#bf4520">最初の PCM まで 4 回</text>
+<rect x="29" y="209" width="52" height="56" rx="6" fill="#5e7a9b"/>
+<text x="55" y="245" text-anchor="middle" font-size="23" font-weight="700" fill="#ffffff">A</text>
+<rect x="88" y="209" width="52" height="56" rx="6" fill="#5e7a9b"/>
+<text x="114" y="245" text-anchor="middle" font-size="23" font-weight="700" fill="#ffffff">A</text>
+<rect x="147" y="209" width="52" height="56" rx="6" fill="#2d3142"/>
+<text x="173" y="245" text-anchor="middle" font-size="23" font-weight="700" fill="#ffffff">B</text>
+<rect x="206" y="209" width="52" height="56" rx="6" fill="#bf4520"/>
+<text x="232" y="245" text-anchor="middle" font-size="23" font-weight="700" fill="#ffffff">C</text>
+<path d="M267 237H293m-7 -6l7 6-7 6" fill="none" stroke="#bf4520" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M302 220.8v30.3" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M305 213.8v44.4" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M308 211.2v49.5" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M311 209.3v53.3" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M314 209.5v53.1" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M317 224.6v22.9" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M320 230.3v11.4" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M323 235.8v0.4" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M326 235.8v0.4" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M329 235.8v0.4" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M332 234.7v2.7" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M335 213.7v44.6" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M338 211.4v49.3" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M341 219.3v33.4" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M344 217.3v37.4" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M347 212.0v47.9" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M350 216.2v39.5" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M353 211.9v48.2" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M356 216.4v39.1" fill="none" stroke="#bf4520" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="395" y="244" text-anchor="start" font-size="18" font-weight="500" fill="#4f5d75">残りは次の出力に合わせて計算</text>
+<path d="M28 302H772" fill="none" stroke="#bfc0c0" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="40" y="329" width="36" height="36" rx="7" fill="#5e7a9b"/>
+<text x="58" y="354" text-anchor="middle" font-size="18" font-weight="650" fill="#ffffff">A</text>
+<text x="90" y="355" text-anchor="start" font-size="18" font-weight="600" fill="#2d3142">12 倍</text>
+<rect x="271" y="329" width="36" height="36" rx="7" fill="#2d3142"/>
+<text x="289" y="354" text-anchor="middle" font-size="18" font-weight="650" fill="#ffffff">B</text>
+<text x="321" y="355" text-anchor="start" font-size="18" font-weight="600" fill="#2d3142">10 倍</text>
+<rect x="504" y="329" width="36" height="36" rx="7" fill="#bf4520"/>
+<text x="522" y="354" text-anchor="middle" font-size="18" font-weight="650" fill="#ffffff">C</text>
+<text x="554" y="355" text-anchor="start" font-size="18" font-weight="600" fill="#2d3142">8 倍と 2 倍</text>
+</svg>

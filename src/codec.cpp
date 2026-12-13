@@ -93,20 +93,23 @@ struct Codec::DecoderWindow {
     DecoderWindow * upstream;
     size_t block;
     Ane::DecoderTile tile;
-    int64_t rows, channels_in, channels_out, rate;
+    int64_t rows, channels_in, rate;
     const float * input;
-    float * output;
+    int64_t width;
+    std::unique_ptr<__fp16[]> buffer;
     int64_t written = 0;
 
-    void produce(Ane & ane, int64_t needed) {
-        while (written * rate < needed) {
+    Ane::DecoderSlice slice(int64_t offset) const { return {buffer.get(), width, offset % width}; }
+
+    Ane::DecoderInput read(Ane & ane, int64_t from, int64_t length) {
+        while (written * rate < from + length) {
             const auto start = tile.start(written, rows);
             const auto end = tile.end(start, rows);
-            if (upstream) upstream->produce(ane, start + tile.size);
-            ane.decode_tile(block, input + start * channels_in, written - start, end - written,
-                            output + written * rate * channels_out);
+            const Ane::DecoderInput source = upstream ? upstream->read(ane, start, tile.size) : input + start * channels_in;
+            ane.decode_tile(block, source, written - start, end - written, slice(written * rate));
             written = end;
         }
+        return slice(from);
     }
 };
 
@@ -133,9 +136,9 @@ std::vector<float> Codec::decode_tail(float * x, int64_t rows, const Sink & sink
         for (int64_t written = 0; written < rows;) {
             const auto start = mid.start(written, rows);
             const auto end = mid.end(start, rows);
-            if (upstream) upstream->produce(*ane_, start + mid.size);
+            const Ane::DecoderInput source = upstream ? upstream->read(*ane_, start, mid.size) : x + start * up.in;
             float * output = samples.data() + (sink ? 0 : written * out_rate);
-            ane_->decode_tile(2, x + start * up.in, written - start, end - written, output);
+            ane_->decode_tile(2, source, written - start, end - written, output);
             if (sink) sink(output, (end - written) * out_rate);
             written = end;
         }
@@ -240,17 +243,16 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     const auto tail_min = tail_mode == 0 && ane_ && !stage ? ane_->decoder_tile(3).size : mid;
     const int64_t tail_input_rows = tail_mode == 2 ? (t * rates_[0] * rates_[1]) : (t * rates_[0] * rates_[1] * rates_[2]);
     const bool windowed = mid && tail_input_rows >= std::max(mid, tail_min);
+    const bool tiled_pipeline = windowed && tail_mode == 2 &&
+                              t >= ane_->decoder_tile(0).size && t * rates_[0] >= ane_->decoder_tile(1).size;
     int64_t most = t * std::max(in_proj.out, conv_in.out);
-    for (size_t b = 0, s = 1; b < (windowed ? 2 : rates_.size()); b++) {
+    for (size_t b = 0, s = 1; !tiled_pipeline && b < (windowed ? 2 : rates_.size()); b++) {
         s *= rates_[b];
         most = std::max(most, t * (int64_t) s * conv("codec.dec.blk." + std::to_string(b) + ".up").out);
     }
-    // Three buffers of the largest layer's output, reused by every layer and left uninitialized, since each kernel
-    // writes all of its output: a zero-filled vector for each layer took 23% of the codec's time at int8 under 1.5 CPUs
-    // (2026-12-13).
-    std::unique_ptr<float[]> buffers[3] = {std::unique_ptr<float[]>(new float[(size_t) most]),
-                                           std::unique_ptr<float[]>(new float[(size_t) most]),
-                                           std::unique_ptr<float[]>(new float[(size_t) most])};
+    // Each kernel writes its entire output. Only the CPU residual blocks need a third scratch buffer.
+    std::unique_ptr<float[]> buffers[3];
+    for (int i = 0; i < (tiled_pipeline ? 2 : 3); ++i) buffers[i].reset(new float[most]);
     float * x = buffers[0].get();
     float * a = buffers[1].get();
     float * h = buffers[2].get();
@@ -273,8 +275,6 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     int64_t c = conv_in.out;
     report("codec_conv_in", x, c);
 
-    const bool stream_tiles = sink && windowed && tail_mode == 2 &&
-                              t >= ane_->decoder_tile(0).size && t * rates_[0] >= ane_->decoder_tile(1).size;
     DecoderWindow windows[2];
     DecoderWindow * upstream = nullptr;
     for (size_t b = 0; b < rates_.size(); b++) {
@@ -283,11 +283,13 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         if (up.in != c || up.k != 2 * rates_[b]) throw std::runtime_error(blk + ".up does not fit its input or its rate");
         if (windowed && b == 2) return decode_tail(x, t, sink, upstream);
         count_macs((double) t * rates_[b] * 2 * c * up.out);
-        if (stream_tiles) {
-            float * output = buffers[b + 1].get();
-            windows[b] = {upstream, b, ane_->decoder_tile(b), t, c, up.out, rates_[b], x, output};
+        if (tiled_pipeline) {
+            const auto tile = ane_->decoder_tile(b);
+            // Keep one downstream input plus one upstream output so filling a tile cannot overwrite its left edge.
+            const int64_t width = ane_->decoder_tile(b + 1).size + tile.size * rates_[b];
+            windows[b] = {upstream, b, tile, t, c, rates_[b], x, width,
+                          std::unique_ptr<__fp16[]>(new __fp16[width * up.out])};
             upstream = &windows[b];
-            x = output;
             t *= rates_[b];
             c = up.out;
             count_decoded(b, t, c);

@@ -238,7 +238,12 @@ std::vector<float> TextEncoder::encode(const std::vector<int32_t> & ids, Conditi
         layer_norm(h, n, b + "ffn_norm");
         std::vector<float> a = layers.apply(b + "ffn_act", h, n);
         const std::vector<float> g = layers.apply(b + "ffn_gate", h, n);
-        for (size_t i = 0; i < a.size(); i++) a[i] = 0.5f * a[i] * (1.0f + std::erf(a[i] * (float) M_SQRT1_2)) * g[i];
+        constexpr size_t kActivationBlock = 2048;
+        parallel_for((a.size() + kActivationBlock - 1) / kActivationBlock, [&](int64_t block) {
+            const size_t first = block * kActivationBlock;
+            const size_t end = std::min(a.size(), first + kActivationBlock);
+            for (size_t i = first; i < end; i++) a[i] = 0.5f * a[i] * (1.0f + std::erf(a[i] * (float) M_SQRT1_2)) * g[i];
+        });
         const std::vector<float> d = layers.apply(b + "ffn_down", a, n);
         for (size_t i = 0; i < x.size(); i++) x[i] += d[i];
         if (hidden && l + 1 < layers_) hidden((int) l + 1, x);

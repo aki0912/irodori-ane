@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 800 472" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="upsample-title upsample-desc" id="upsample-root">
+<title id="upsample-title">2 倍に拡大する例で見る計算の並べ替え</title>
+<desc id="upsample-desc">入力 A と B の寄与が重なる部分は、隣り合う A と B からまとめて計算できる。</desc>
+  <defs>
+      <style>#upsample-root { --font-sans: 'Geist', 'Noto Sans JP', 'Hiragino Sans', 'Yu Gothic', Meiryo, system-ui, sans-serif; --font-serif:'Instrument Serif','Noto Serif JP','Hiragino Mincho ProN','Yu Mincho',serif; }
+      #upsample-root { font-family: var(--font-sans); color: #2d3142; }
+      #upsample-root .diagram-container { max-width:800px;overflow-x:auto;margin:auto }
+      #upsample-root text { font-family:'Geist','Noto Sans JP','Hiragino Sans','Yu Gothic',Meiryo,system-ui,sans-serif; }</style>
+  </defs>
+<rect width="800" height="472" fill="#f5f5f5" rx="14"/>
+<text x="30" y="42" text-anchor="start" font-size="22" font-weight="600" fill="#2d3142">各入力から、重なる位置へ値を足す</text>
+<text x="32" y="102" text-anchor="start" font-size="19" font-weight="600" fill="#4f5d75">入力 A</text>
+<rect x="146" y="71" width="94" height="46" rx="7" fill="#e2e9f1"/>
+<text x="193" y="101" text-anchor="middle" font-size="18" font-weight="650" fill="#4f5d75">A × 1</text>
+<rect x="250" y="71" width="94" height="46" rx="7" fill="#e2e9f1"/>
+<text x="297" y="101" text-anchor="middle" font-size="18" font-weight="650" fill="#4f5d75">A × 2</text>
+<rect x="354" y="71" width="94" height="46" rx="7" fill="#e2e9f1"/>
+<text x="401" y="101" text-anchor="middle" font-size="18" font-weight="650" fill="#4f5d75">A × 3</text>
+<rect x="458" y="71" width="94" height="46" rx="7" fill="#e2e9f1"/>
+<text x="505" y="101" text-anchor="middle" font-size="18" font-weight="650" fill="#4f5d75">A × 4</text>
+<text x="32" y="165" text-anchor="start" font-size="19" font-weight="600" fill="#bf4520">入力 B</text>
+<rect x="354" y="134" width="94" height="46" rx="7" fill="#fae6de"/>
+<text x="401" y="164" text-anchor="middle" font-size="18" font-weight="650" fill="#bf4520">B × 1</text>
+<rect x="458" y="134" width="94" height="46" rx="7" fill="#fae6de"/>
+<text x="505" y="164" text-anchor="middle" font-size="18" font-weight="650" fill="#bf4520">B × 2</text>
+<rect x="562" y="134" width="94" height="46" rx="7" fill="#fae6de"/>
+<text x="609" y="164" text-anchor="middle" font-size="18" font-weight="650" fill="#bf4520">B × 3</text>
+<rect x="666" y="134" width="94" height="46" rx="7" fill="#fae6de"/>
+<text x="713" y="164" text-anchor="middle" font-size="18" font-weight="650" fill="#bf4520">B × 4</text>
+<text x="401" y="217" text-anchor="middle" font-size="28" font-weight="500" fill="#2d3142">↓</text>
+<text x="505" y="217" text-anchor="middle" font-size="28" font-weight="500" fill="#2d3142">↓</text>
+<rect x="354" y="238" width="94" height="46" rx="7" fill="#2d3142"/>
+<text x="401" y="269" text-anchor="middle" font-size="22" font-weight="650" fill="#ffffff">13</text>
+<rect x="458" y="238" width="94" height="46" rx="7" fill="#2d3142"/>
+<text x="505" y="269" text-anchor="middle" font-size="22" font-weight="650" fill="#ffffff">20</text>
+<text x="32" y="268" text-anchor="start" font-size="19" font-weight="600" fill="#2d3142">重なる 2 点</text>
+<text x="756" y="269" text-anchor="end" font-size="18" font-weight="500" fill="#4f5d75">A = 2、B = 7</text>
+<path d="M29 309H771" fill="none" stroke="#bfc0c0" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="30" y="353" text-anchor="start" font-size="22" font-weight="600" fill="#2d3142">隣り合う 2 つの入力から、同じ 2 点を直接計算する</text>
+<rect x="30" y="378" width="363" height="66" rx="7" fill="#ffffff"/>
+<text x="158" y="419" text-anchor="middle" font-size="22" font-weight="600" fill="#2d3142">2 × 3 ＋ 7 × 1</text>
+<text x="275" y="419" text-anchor="middle" font-size="23" font-weight="500" fill="#4f5d75">＝</text>
+<text x="329" y="420" text-anchor="middle" font-size="26" font-weight="700" fill="#bf4520">13</text>
+<rect x="408" y="378" width="363" height="66" rx="7" fill="#ffffff"/>
+<text x="536" y="419" text-anchor="middle" font-size="22" font-weight="600" fill="#2d3142">2 × 4 ＋ 7 × 2</text>
+<text x="653" y="419" text-anchor="middle" font-size="23" font-weight="500" fill="#4f5d75">＝</text>
+<text x="707" y="420" text-anchor="middle" font-size="26" font-weight="700" fill="#bf4520">20</text>
+</svg>

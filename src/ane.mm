@@ -4,6 +4,7 @@
 #include "stages.h"
 #include "layout.h"
 #include <algorithm>
+#include <cstring>
 #include <future>
 #include <mutex>
 #include <stdexcept>
@@ -842,7 +843,22 @@ Ane::DecoderTile Ane::decoder_tile(std::size_t index) const {
 
 int Ane::decoder_tail_mode() const { return impl_->decoder_tail; }
 
-void Ane::decode_tile(std::size_t index, const float * x, int64_t skip, int64_t rows, float * y) {
+int64_t Ane::DecoderSlice::contiguous(int64_t count) const {
+    if (!data || offset < 0 || offset >= width || count > width) throw std::out_of_range("invalid decoder slice");
+    return std::min(count, width - offset);
+}
+
+namespace {
+void copy_rows(const __fp16 * src, int64_t step, __fp16 * dst, int64_t stride, int64_t count) {
+    if (step == 1 && stride == 1) {
+        std::memcpy(dst, src, count * sizeof(__fp16));
+    } else {
+        for (int64_t i = 0; i < count; ++i) dst[i * stride] = src[i * step];
+    }
+}
+}
+
+void Ane::decode_tile(std::size_t index, DecoderInput x, int64_t skip, int64_t rows, DecoderOutput y) {
     const auto & d = impl_->decoder.at(index);
     if (skip < 0 || rows < 0 || skip > d.tile || rows > d.tile - skip)
         throw std::out_of_range("invalid decoder tile interval");
@@ -850,8 +866,19 @@ void Ane::decode_tile(std::size_t index, const float * x, int64_t skip, int64_t 
     @autoreleasepool {
         const int tile = d.tile;
         [d.input getMutableBytesWithHandler:^(void * bytes, NSInteger, NSArray<NSNumber *> * strides) {
-            pack_tile(x, static_cast<__fp16 *>(bytes), tile, inputs, tile,
-                      strides[1].intValue, strides[3].intValue);
+            const int dc = strides[1].intValue, dr = strides[3].intValue;
+            if (auto input = std::get_if<const float *>(&x)) {
+                pack_tile(*input, static_cast<__fp16 *>(bytes), tile, inputs, tile, dc, dr);
+            } else {
+                const auto slice = std::get<DecoderSlice>(x);
+                const auto left = slice.contiguous(tile);
+                for (int c = 0; c < inputs; c++) {
+                    auto src = slice.data + c * slice.width;
+                    auto dst = static_cast<__fp16 *>(bytes) + c * dc;
+                    copy_rows(src + slice.offset, 1, dst, dr, left);
+                    if (left < tile) copy_rows(src, 1, dst + left * dr, dr, tile - left);
+                }
+            }
         }];
         NSError * error = nil;
         auto result = [d.graph.model predictionFromFeatures:d.provider error:&error];
@@ -862,9 +889,20 @@ void Ane::decode_tile(std::size_t index, const float * x, int64_t skip, int64_t 
             const int dc = output.strides[1].intValue, dr = output.strides[3].intValue;
             auto src = static_cast<const __fp16 *>(bytes) + skip * d.rate * dr;
             const int count = static_cast<int>(rows * d.rate);
-            if (outputs == 1) {
-                for (int j = 0; j < count; j++) y[j] = src[j * dr];
-            } else unpack_tile(src, y, count, outputs, dc, dr);
+            if (auto out = std::get_if<float *>(&y)) {
+                if (outputs == 1) {
+                    for (int j = 0; j < count; j++) (*out)[j] = src[j * dr];
+                } else unpack_tile(src, *out, count, outputs, dc, dr);
+            } else {
+                const auto slice = std::get<DecoderSlice>(y);
+                const auto left = slice.contiguous(count);
+                for (int c = 0; c < outputs; c++) {
+                    auto col = src + c * dc;
+                    auto dst = slice.data + c * slice.width;
+                    copy_rows(col, dr, dst + slice.offset, 1, left);
+                    if (left < count) copy_rows(col + left * dr, dr, dst, 1, count - left);
+                }
+            }
         }];
     }
 }

@@ -61,7 +61,7 @@ public:
     Synthesizer(const Gguf & model, const Kernels & kernels, Ane * ane = nullptr);
 
     /** The voice of a voice file as `speech voice` writes it: a reference's latent, or a speaker condition itself. */
-    Voice load_voice(const std::string & path) const;
+    Voice load_voice(const std::string & path);
     Voice voice_from_latent(const std::vector<float> & latent) const;
 
     struct Result {
@@ -99,6 +99,18 @@ private:
     int64_t caption_max_tokens_ = 0, style_max_tokens_ = 0;
     int latent_dim_;
     bool tags_;
+
+    struct EncodedCaption {
+        std::vector<int32_t> ids;
+        std::vector<float> features;
+    };
+    EncodedCaption last_caption_, last_style_;
+
+    struct EncodedVoice {
+        std::vector<float> latent;
+        Voice voice;
+    };
+    EncodedVoice last_voice_;
 };
 
 }  // namespace irodori

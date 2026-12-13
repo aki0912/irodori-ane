@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 800 530" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="latency-title latency-desc" id="latency-root">
+<title id="latency-title">先頭の音声と合成完了までの待ち時間</title>
+<desc id="latency-desc">iPhone Duo で先頭の音声までの時間が v5-mf は 306 から 146 ミリ秒、v5 は 1173 から 962 ミリ秒に短縮した。</desc>
+  <defs>
+      <style>#latency-root { --font-sans: 'Geist', 'Noto Sans JP', 'Hiragino Sans', 'Yu Gothic', Meiryo, system-ui, sans-serif; --font-serif:'Instrument Serif','Noto Serif JP','Hiragino Mincho ProN','Yu Mincho',serif; }
+      #latency-root { font-family: var(--font-sans); color: #2d3142; }
+      #latency-root .diagram-container { max-width:800px;overflow-x:auto;margin:auto }
+      #latency-root text { font-family:'Geist','Noto Sans JP','Hiragino Sans','Yu Gothic',Meiryo,system-ui,sans-serif; }</style>
+  </defs>
+<rect width="800" height="530" fill="#f5f5f5" rx="14"/>
+<text x="28" y="44" text-anchor="start" font-size="22" font-weight="600" fill="#2d3142">9.24 秒の音声を作るときの待ち時間</text>
+<rect x="32" y="68" width="22" height="22" rx="4" fill="#bf4520"/>
+<text x="66" y="86" text-anchor="start" font-size="17" font-weight="500" fill="#4f5d75">最初の PCM まで</text>
+<rect x="340" y="68" width="22" height="22" rx="4" fill="#e2e9f1"/>
+<text x="374" y="86" text-anchor="start" font-size="17" font-weight="500" fill="#4f5d75">残りの音声がそろうまで</text>
+<text x="28" y="142" text-anchor="start" font-size="21" font-weight="600" fill="#2d3142">v5-mf    4 ステップ</text>
+<text x="30" y="191" text-anchor="start" font-size="17" font-weight="550" fill="#4f5d75">従来</text>
+<rect x="113" y="165" width="183.6" height="38" rx="4" fill="#e2e9f1"/>
+<rect x="113" y="165" width="131.6" height="38" rx="4" fill="#bf4520"/>
+<text x="178.8" y="191" text-anchor="middle" font-size="18" font-weight="650" fill="#ffffff">306</text>
+<text x="309.6" y="191" text-anchor="start" font-size="18" font-weight="600" fill="#2d3142">427 ms</text>
+<text x="30" y="244" text-anchor="start" font-size="17" font-weight="550" fill="#4f5d75">更新後</text>
+<rect x="113" y="218" width="141.9" height="38" rx="4" fill="#e2e9f1"/>
+<rect x="113" y="218" width="62.8" height="38" rx="4" fill="#bf4520"/>
+<text x="144.4" y="244" text-anchor="middle" font-size="18" font-weight="650" fill="#ffffff">146</text>
+<text x="267.9" y="244" text-anchor="start" font-size="18" font-weight="600" fill="#2d3142">330 ms</text>
+<path d="M28 288H772" fill="none" stroke="#bfc0c0" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="28" y="332" text-anchor="start" font-size="21" font-weight="600" fill="#2d3142">v5    40 ステップ</text>
+<text x="30" y="381" text-anchor="start" font-size="17" font-weight="550" fill="#4f5d75">従来</text>
+<rect x="113" y="355" width="565.0" height="38" rx="4" fill="#e2e9f1"/>
+<rect x="113" y="355" width="504.4" height="38" rx="4" fill="#bf4520"/>
+<text x="365.2" y="381" text-anchor="middle" font-size="18" font-weight="650" fill="#ffffff">1,173</text>
+<text x="691.0" y="381" text-anchor="start" font-size="18" font-weight="600" fill="#2d3142">1,314 ms</text>
+<text x="30" y="434" text-anchor="start" font-size="17" font-weight="550" fill="#4f5d75">更新後</text>
+<rect x="113" y="408" width="498.8" height="38" rx="4" fill="#e2e9f1"/>
+<rect x="113" y="408" width="413.7" height="38" rx="4" fill="#bf4520"/>
+<text x="319.8" y="434" text-anchor="middle" font-size="18" font-weight="650" fill="#ffffff">962</text>
+<text x="624.8" y="434" text-anchor="start" font-size="18" font-weight="600" fill="#2d3142">1,160 ms</text>
+<text x="400" y="502" text-anchor="middle" font-size="17" font-weight="500" fill="#4f5d75">同じ縮尺で比較。数値は合成開始からのミリ秒（各 8 回の中央値）</text>
+</svg>

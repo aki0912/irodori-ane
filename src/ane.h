@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace irodori {
@@ -50,7 +51,15 @@ public:
     };
     DecoderTile decoder_tile(std::size_t index) const;
     int decoder_tail_mode() const;  // 0: separate (v2), 1: fused res2+3 (v3), 2: full Stage 2+3 on ANE (v4)
-    void decode_tile(std::size_t index, const float * x, int64_t skip, int64_t count, float * y);
+    // FP16 intermediate channels in a circular buffer. The external input and PCM stay time-major floats.
+    struct DecoderSlice {
+        __fp16 * data;
+        int64_t width, offset;
+        int64_t contiguous(int64_t count) const;
+    };
+    using DecoderInput = std::variant<const float *, DecoderSlice>;
+    using DecoderOutput = std::variant<float *, DecoderSlice>;
+    void decode_tile(std::size_t index, DecoderInput x, int64_t skip, int64_t count, DecoderOutput y);
     bool decode_stage(std::size_t index, const float * x, int64_t rows, int64_t channels_in, int64_t channels_out,
                        int64_t rate, float * y);
     int tile() const;

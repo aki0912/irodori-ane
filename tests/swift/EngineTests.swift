@@ -72,6 +72,43 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: voice), saved)
         XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: directory.path)),
                        Set(["reference.wav", "saved.voice.gguf", "invalid.wav"]))
+
+        func render() throws -> Data {
+            try engine.synthesize(text: "おはよう。", voiceURL: voice, caption: nil,
+                                  instructions: nil, seed: 42)
+        }
+        XCTAssertEqual(try render(), cloned)
+        try FileManager.default.removeItem(at: voice)
+        XCTAssertThrowsError(try render())
+        let shifted = pcm.dropFirst(4096) + pcm.prefix(4096)
+        try referenceWAV(shifted, sampleRate: engine.sampleRate).write(to: reference)
+        try IrodoriEngine.makeVoice(modelURL: model, referenceURL: reference, destinationURL: voice)
+        XCTAssertEqual(try Data(contentsOf: voice).count, saved.count)
+        XCTAssertNotEqual(try render(), cloned)
+        try saved.write(to: voice, options: .atomic)
+        XCTAssertEqual(try render(), cloned)
+    }
+
+    func testVoiceCaptionAndStyleChangeIndependently() throws {
+        let root = URL(fileURLWithPath: "models", isDirectory: true)
+        let model = root.appendingPathComponent("v5.gguf")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: model.path), "Prepare the v5 model first")
+        let engine = try IrodoriEngine(modelURL: model, bundleURL: root.appendingPathComponent("v5.ane"))
+        func render(_ caption: String?, _ style: String?) throws -> Data {
+            try engine.synthesize(text: "明日の東京は晴れです。", voiceURL: nil, caption: caption,
+                                  instructions: style, seed: 42)
+        }
+        let plain = try render(nil, nil)
+        let captionOnly = try render("低い男性の声", nil)
+        let styleOnly = try render(nil, "ゆっくり話す")
+        let first = try render("低い男性の声", "ゆっくり話す")
+        XCTAssertEqual(try render("低い男性の声", "ゆっくり話す"), first)
+        XCTAssertEqual(try render(nil, "ゆっくり話す"), styleOnly)
+        XCTAssertEqual(try render("低い男性の声", nil), captionOnly)
+        XCTAssertNotEqual(try render("明るい女性の声", "ゆっくり話す"), first)
+        XCTAssertNotEqual(try render("低い男性の声", "早口で話す"), first)
+        XCTAssertEqual(try render(nil, nil), plain)
+        XCTAssertEqual(try render("低い男性の声", "ゆっくり話す"), first)
     }
 
     func testStreamingStepsApplyOnlyToTheirRequest() throws {

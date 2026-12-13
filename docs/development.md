@@ -1,6 +1,6 @@
 # irodori-ane 開発ガイド
 
-[Mac でのインストールと基本操作](../README.md) ・ [iPhone での検証](device.md)
+[Mac でのインストールと基本操作](../README.md) ・ [原版との違いを図で読む](architecture.md) ・ [iPhone での検証](device.md)
 
 Apple Silicon の Mac と iPhone で Irodori-TTS の日本語音声を合成します。[irodori-cpu](https://github.com/nyosegawa/irodori-cpu) をベースに、DiT の12層をまとめた計算と、音声の復号の大部分を Core ML に移しました。実行時は Python や GPU を必要としません。
 
@@ -11,15 +11,15 @@ Apple Silicon の Mac と iPhone で Irodori-TTS の日本語音声を合成し�
 
 ## 共通復号器の更新
 
-v5-mf と v5 は同じ `codec.ane` を使います。新しい実行ファイルは、従来の v4 復号器でもストリーミング時に最初の PCM に必要な範囲から復号します。全体のサンプリングが終わってから復号を始める点は共通です。既定は v5-mf が4ステップ、v5 が40ステップです。
+v5-mf と v5 は同じ `codec.ane` を使います。0.3.0 以降は、従来の v4 復号器でもストリーミング時に最初の PCM に必要な範囲から復号します。全体のサンプリングが終わってから復号を始める点は共通です。既定は v5-mf が4ステップ、v5 が40ステップです。
 
-復号器の最初の2段も高速化するには、既存の `models/codec.ane` を別の場所に退避して、次のコマンドで一度だけ変換し直します。
+0.3.0 で導入した共通復号器 v4.1 は、0.3.1 でもそのまま使えます。従来の v4 復号器を手元で v4.1 に更新する場合は、`models/codec.ane` を別の場所に退避して、次のコマンドで変換し直します。
 
 ```sh
 .venv/bin/python tools/export_codec.py models/mf.gguf
 ```
 
-`models/v5.gguf` からも変換できます。12倍と10倍の転置畳み込みを FP16 の畳み込みと並べ替えに置き換え、`manifest.json` に `"upsampling": "phase"` を記録します。既存の v4 の `mf.ane` と `v5.ane` はそのまま使えます。Homebrew 版では 0.3.0 の `setup` が `coreml-v4.1` の復号器を取得します。
+`models/v5.gguf` からも変換できます。12倍と10倍の転置畳み込みを FP16 の畳み込みと並べ替えに置き換え、`manifest.json` に `"upsampling": "phase"` を記録します。既存の v4 の `mf.ane` と `v5.ane` はそのまま使えます。Homebrew 版では 0.3.0 以降の `setup` が `coreml-v4.1` の復号器を取得します。
 
 ## 初期の v4 の精度と速度
 
@@ -55,12 +55,18 @@ build/irodori-ane voice reference.wav speaker.voice.gguf
 build/irodori-ane say irodori-tts-v5-mf --voice speaker.voice.gguf --text "[笑い]こんにちは。" -o greeting.wav
 ```
 
+### 同じ声で続けて読む
+
 繰り返し合成する場合は `worker` を起動したままにします。標準入力に1行ずつ JSON を送り、`chunk` の `pcm` を Base64 から復号して順に連結します。プロトコルは [irodori-cpu の worker](https://github.com/nyosegawa/irodori-cpu/blob/77d1ee09444ff7900011f0d9044e9a7ae2ef1104/docs/worker.md) と同じです。
 
 ```sh
-echo '{"type":"synthesize","id":"1","voice":"none","text":"こんにちは。","seed":42}' | \
-  build/irodori-ane worker irodori-tts-v5-mf
+build/irodori-ane worker irodori-tts-v5-mf --add-voice speaker=speaker.voice.gguf <<'EOF'
+{"type":"synthesize","id":"1","voice":"speaker","text":"少しずつ解説していきます。","instructions":"ゆっくり話す","seed":42}
+{"type":"synthesize","id":"2","voice":"speaker","text":"最初のページを開いてください。","instructions":"ゆっくり話す","seed":42}
+EOF
 ```
+
+`worker` は起動時に `--add-voice` で指定した声を読み込みます。声ファイルを差し替えたら再起動してください。0.3.1 では、2文目の話し方が同じなら、1文目で計算した話し方の特徴量も再利用します。
 
 ## 新しい環境で準備する
 
@@ -110,7 +116,11 @@ func readAloud(models: URL) throws -> Data {
 }
 ```
 
-戻り値はモノラル Float32 の生 PCM です。サンプルレートは `engine.sampleRate` で取得します。`voiceURL` は `.voice.gguf` を指します。`caption` は参照音声を指定しない v5 で使えます。初期化と合成は同期処理なので、メインスレッドの外で実行します。複数の文を読むときは同じインスタンスを再利用してください。
+戻り値はモノラル Float32 の生 PCM です。サンプルレートは `engine.sampleRate` で取得します。`voiceURL` は `.voice.gguf` を指します。`caption` は参照音声を指定しない v5 で使えます。初期化と合成は同期処理なので、メインスレッドの外で実行します。
+
+複数の文を続けて読むときは、同じ `IrodoriEngine` を使ってください。0.3.1 では、登録した声、声の説明、話し方の特徴量をエンジンごとにそれぞれ直近の1件だけ保持します。たとえば `instructions` だけを変えると、声の特徴量はそのまま使えます。声ファイルは毎回検査するので、同じパスに別の声を保存しても変更を検出できます。
+
+本文の特徴量と音声は毎回生成します。[Mac](macos-performance.md) と [iPhone Duo](device.md) で、最初の音声が届くまでと合成完了までを別々に測りました。
 
 ### 参照音声を登録する
 
@@ -155,22 +165,33 @@ build/ane-check models/v5.gguf models/v5.ane
 swift test -c release -j 2
 ```
 
-`ane-check` は v4 では37フレームの入力で12層の DiT 出力を CPU 側の計算と照合し、文章を切り替えたときの条件の更新と、条件が形状の上限を超えた場合の CPU 計算も確認します。従来の変換モデルでは層ごとの射影や FFN を確認します。`codec.ane` があれば、24フレームの境界前後を含む1〜101フレームの入力で CPU 復号と比較し、分割出力と一括出力の一致や最初の PCM を返すまでの推論回数も確認します。`smoke.py` は v5 の声の説明文、声の登録、v5-mf のタグと指示、エラー後の worker の応答を確認します。
+`ane-check` は v4 では37フレームの入力で12層の DiT 出力を CPU 側の計算と照合し、文章を切り替えたときの条件の更新と、条件が形状の上限を超えた場合の CPU 計算も確認します。従来の変換モデルでは層ごとの射影や FFN を確認します。`codec.ane` があれば、24フレームの境界前後を含む1〜257フレームの15通りの入力で CPU 復号と比較し、分割出力と一括出力の一致や最初の PCM を返すまでの推論回数も確認します。`smoke.py` は v5 の声の説明文、声の登録、v5-mf のタグと指示、エラー後の worker の応答を確認します。
 
 ## 配布用ファイルを作る
+
+### CLI だけを更新する場合
+
+0.3.1 は 0.3.0 と同じ GGUF、DiT、復号器を使います。モデルの再変換や ZIP の再作成は不要です。`CMakeLists.txt` のプロジェクトバージョンを更新し、Release ビルドと上記のテストを終えてから実行します。
+
+```sh
+build/irodori-ane --version
+tools/package_cli.sh
+(cd build-release && shasum -a 256 -c irodori-ane-0.3.1-macos-arm64.tar.gz.sha256)
+```
+
+`tools/package_cli.sh` は、CLI のバージョンをファイル名に使います。実行ファイルとライセンス一式をまとめたアーカイブと SHA-256 を `build-release` に出力します。既定はアドホック署名です。Developer ID で署名する場合は `SIGN_IDENTITY` を指定してください。Apple への公証申請は行いません。
+
+### モデルも更新する場合
 
 両モデルの変換とテストを終えたら、プロジェクトのルートで実行します。
 
 ```sh
 .venv/bin/python tools/package_models.py
-tools/package_cli.sh
 ```
 
-最初のコマンドは Python 3.11 以降で動きます。`build-release/models` にモデル別の ZIP と `SHA256SUMS` を作成します。ZIP と中身のハッシュが `tools/bundles.inc` と異なる場合は処理を中断します。新しいモデルを配布する場合は、内容を確認してから `--update-pins` でハッシュを更新し、`tools/setup.cpp` の配布先を新しいタグに変更して CLI を再ビルドしてください。公開済みの ZIP を置き換えると、旧版の CLI で検証に失敗します。
+このコマンドは Python 3.11 以降で動きます。`build-release/models` にモデル別の ZIP と `SHA256SUMS` を作成します。ZIP と中身のハッシュが `tools/bundles.inc` と異なる場合は処理を中断します。新しいモデルを配布する場合は、内容を確認してから `--update-pins` でハッシュを更新し、`tools/setup.cpp` の配布先を新しいタグに変更して CLI を再ビルドしてください。公開済みの ZIP を置き換えると、旧版の CLI で検証に失敗します。
 
-2つ目のコマンドは、Release ビルドの実行ファイルとライセンス一式を `build-release` にまとめ、アーカイブの SHA-256 を出力します。既定はアドホック署名です。Developer ID で署名する場合は `SIGN_IDENTITY` を指定します。このスクリプトは Apple への公証申請を行いません。
-
-0.3.0 では `coreml-v4.1` に復号器と `SHA256SUMS` を掲載し、DiT は `coreml-v4` から引き続き配布します。旧版の `codec.ane.zip` を `previous` に保存すると、新規導入、更新と再実行をオフラインで検証できます。
+0.3.0 と 0.3.1 では `coreml-v4.1` に復号器と `SHA256SUMS` を掲載し、DiT は `coreml-v4` から引き続き配布します。`build-release/models` に v4.1 の `codec.ane.zip` と v4 の `mf.ane.zip` をそろえ、旧版の `codec.ane.zip` を `previous` に保存すると、新規導入、更新と再実行をオフラインで検証できます。
 
 ```sh
 .venv/bin/python tests/upgrade.py build/irodori-ane previous/codec.ane.zip build-release/models models/mf.gguf
