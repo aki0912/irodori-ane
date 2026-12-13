@@ -42,6 +42,18 @@ NS_ASSUME_NONNULL_BEGIN
              error:(NSError **)error
     NS_SWIFT_NAME(stream(text:voiceURL:caption:instructions:seed:shouldCancel:receive:));
 
+/// A step count of zero uses the model's default for this call.
+- (BOOL)streamText:(NSString *)text
+          voiceURL:(nullable NSURL *)voiceURL
+           caption:(nullable NSString *)caption
+      instructions:(nullable NSString *)instructions
+              seed:(uint64_t)seed
+             steps:(NSInteger)steps
+      shouldCancel:(BOOL (NS_NOESCAPE ^)(void))shouldCancel
+           receive:(void (NS_NOESCAPE ^)(NSData *pcm))receive
+             error:(NSError **)error
+    NS_SWIFT_NAME(stream(text:voiceURL:caption:instructions:seed:steps:shouldCancel:receive:));
+
 @end
 
 NS_ASSUME_NONNULL_END

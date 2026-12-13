@@ -74,6 +74,56 @@ final class EngineTests: XCTestCase {
                        Set(["reference.wav", "saved.voice.gguf", "invalid.wav"]))
     }
 
+    func testStreamingStepsApplyOnlyToTheirRequest() throws {
+        let root = URL(fileURLWithPath: "models", isDirectory: true)
+        let model = root.appendingPathComponent("v5.gguf")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: model.path), "Prepare the v5 model first")
+        let engine = try IrodoriEngine(modelURL: model, bundleURL: root.appendingPathComponent("v5.ane"))
+        let text = "[weary, breathy]<slow>はあ、</slow>今日はもう無理……。"
+        func stream(steps: Int? = nil) throws -> Data {
+            var pcm = Data()
+            if let steps {
+                try engine.stream(text: text, voiceURL: nil, caption: nil, instructions: nil, seed: 42,
+                                  steps: steps, shouldCancel: { false }) { pcm.append($0) }
+            } else {
+                try engine.stream(text: text, voiceURL: nil, caption: nil, instructions: nil, seed: 42,
+                                  shouldCancel: { false }) { pcm.append($0) }
+            }
+            return pcm
+        }
+        let original = try stream()
+        XCTAssertEqual(try stream(steps: 40), original)
+        XCTAssertEqual(try stream(steps: 0), original)
+        let faster = try stream(steps: 20)
+        XCTAssertNotEqual(faster, original)
+        XCTAssertEqual(faster.count % MemoryLayout<Float>.stride, 0)
+        faster.withUnsafeBytes { buffer in
+            let samples = buffer.bindMemory(to: Float.self)
+            XCTAssertGreaterThan(samples.count, 4800)
+            XCTAssertTrue(samples.allSatisfy { $0.isFinite })
+            XCTAssertTrue(samples.contains { abs($0) > 0.001 })
+        }
+        for invalid in [-1, Int.max] {
+            XCTAssertThrowsError(try stream(steps: invalid)) {
+                XCTAssertEqual(($0 as NSError).domain, "IrodoriANE")
+            }
+        }
+        var checks = 0
+        var blocks = 0
+        XCTAssertThrowsError(try engine.stream(text: text, voiceURL: nil, caption: nil, instructions: nil,
+                                                seed: 42, steps: 20, shouldCancel: {
+            checks += 1
+            return checks == 3
+        }) { _ in blocks += 1 }) {
+            XCTAssertEqual(($0 as NSError).domain, NSCocoaErrorDomain)
+            XCTAssertEqual(($0 as NSError).code, NSUserCancelledError)
+        }
+        XCTAssertEqual(blocks, 0)
+        XCTAssertEqual(try stream(), original)
+        XCTAssertEqual(try engine.synthesize(text: text, voiceURL: nil, caption: nil,
+                                              instructions: nil, seed: 42), original)
+    }
+
     func testStreamingAndCancellation() throws {
         let root = URL(fileURLWithPath: "models", isDirectory: true)
         let model = root.appendingPathComponent("mf.gguf")

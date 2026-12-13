@@ -4,6 +4,7 @@
 #include "synthesizer.h"
 #include "voice-file.h"
 
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -35,7 +36,7 @@ struct Engine {
         : model(file_path(modelURL)), kernels(irodori::select_kernels(irodori::Precision::F32)),
           ane(model, file_path(bundleURL)), synthesizer(model, kernels, &ane) {}
 
-    NSData * run(NSString * text, NSURL * voiceURL, NSString * caption, NSString * instructions, uint64_t seed,
+    NSData * run(NSString * text, NSURL * voiceURL, NSString * caption, NSString * instructions, uint64_t seed, NSInteger steps,
                  BOOL (^shouldCancel)(void), void (^receive)(NSData *), NSError ** error) {
         try {
             std::lock_guard<std::recursive_mutex> lock(mutex);
@@ -46,6 +47,8 @@ struct Engine {
                 ~Reset() { flag = false; }
             } reset{running};
 
+            if (steps < 0 || steps > std::numeric_limits<int>::max())
+                throw std::invalid_argument("steps must be zero for the model default or a positive 32-bit integer");
             auto checkpoint = [&] {
                 if (shouldCancel && shouldCancel()) throw Cancelled{};
             };
@@ -56,6 +59,7 @@ struct Engine {
             request.caption = caption.UTF8String ?: "";
             request.style = instructions.UTF8String ?: "";
             request.seed = seed;
+            request.steps = static_cast<int>(steps);
             const auto voice = voiceURL ? synthesizer.load_voice(file_path(voiceURL)) : irodori::Voice{};
             if (receive) {
                 synthesizer.synthesize(request, voice, [&](const float * samples, int64_t count) {
@@ -136,7 +140,7 @@ struct Engine {
                       instructions:(nullable NSString *)instructions
                               seed:(uint64_t)seed
                              error:(NSError **)error {
-    return _engine->run(text, voiceURL, caption, instructions, seed, nil, nil, error);
+    return _engine->run(text, voiceURL, caption, instructions, seed, 0, nil, nil, error);
 }
 
 - (BOOL)streamText:(NSString *)text
@@ -147,7 +151,20 @@ struct Engine {
       shouldCancel:(BOOL (NS_NOESCAPE ^)(void))shouldCancel
            receive:(void (NS_NOESCAPE ^)(NSData *))receive
              error:(NSError **)error {
-    return _engine->run(text, voiceURL, caption, instructions, seed, shouldCancel, receive, error) != nil;
+    return [self streamText:text voiceURL:voiceURL caption:caption instructions:instructions seed:seed steps:0
+              shouldCancel:shouldCancel receive:receive error:error];
+}
+
+- (BOOL)streamText:(NSString *)text
+          voiceURL:(nullable NSURL *)voiceURL
+           caption:(nullable NSString *)caption
+      instructions:(nullable NSString *)instructions
+              seed:(uint64_t)seed
+             steps:(NSInteger)steps
+      shouldCancel:(BOOL (NS_NOESCAPE ^)(void))shouldCancel
+           receive:(void (NS_NOESCAPE ^)(NSData *))receive
+             error:(NSError **)error {
+    return _engine->run(text, voiceURL, caption, instructions, seed, steps, shouldCancel, receive, error) != nil;
 }
 
 @end
