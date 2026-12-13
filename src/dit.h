@@ -62,6 +62,7 @@ public:
         };
         int64_t tokens[Sections] = {};
         std::vector<Block> blocks;
+        uint64_t generation = 0;
     };
     Prepared prepare(const Conditions & c) const;
 
@@ -96,6 +97,8 @@ private:
     float eps_, theta_;
     Linears linears_;
     std::map<std::pair<float, float>, std::vector<Modulation>> modulations_;
+    std::vector<float> cos_t_, sin_t_;
+    int64_t rope_frames_ = 0;
 };
 
 }  // namespace irodori

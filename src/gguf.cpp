@@ -196,11 +196,26 @@ Gguf::~Gguf() {
 }
 
 std::string Gguf::sha256() const {
-    if (size_ > UINT32_MAX) throw std::runtime_error("expected a v5 GGUF under 4 GiB");
+    const int fd = open(path_.c_str(), O_RDONLY);
+    if (fd < 0) throw std::runtime_error("cannot open " + path_ + " for hashing");
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    std::vector<uint8_t> buf(4 * 1024 * 1024);
+    for (;;) {
+        const ssize_t n = read(fd, buf.data(), buf.size());
+        if (n < 0) {
+            close(fd);
+            throw std::runtime_error("cannot read " + path_ + " for hashing");
+        }
+        if (n == 0) break;
+        CC_SHA256_Update(&ctx, buf.data(), (CC_LONG) n);
+    }
+    close(fd);
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(map_, (CC_LONG)size_, digest);
+    CC_SHA256_Final(digest, &ctx);
     const char hex[] = "0123456789abcdef";
     std::string result;
+    result.reserve(CC_SHA256_DIGEST_LENGTH * 2);
     for (auto byte : digest) {
         result += hex[byte >> 4];
         result += hex[byte & 15];

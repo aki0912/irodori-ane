@@ -2,6 +2,7 @@
 #include "dit.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <stdexcept>
 
@@ -58,7 +59,7 @@ Dit::Dit(const Gguf & model, const Kernels & kernels, Ane * ane) : m_(model), k_
     linears_.add("dit.out_proj.weight", "dit.out_proj.bias");
     for (int64_t i = 0; i < layers_; i++) {
         const std::string b = "dit.blk." + std::to_string(i) + ".";
-        if (!ane_) {
+        if (!ane_ || ane_->full_dit() || ane_->fused()) {
             for (const char * w : {"attn_q", "attn_k", "attn_v", "attn_gate", "ffn_gate", "ffn_up", "ffn_down"}) linears_.add(b + w);
         }
         for (const char * w : {"attn_o", "attn_k_text", "attn_v_text", "attn_k_speaker", "attn_v_speaker"}) {
@@ -129,7 +130,10 @@ const std::vector<Dit::Modulation> & Dit::modulation(float t, float delta) {
 }
 
 Dit::Prepared Dit::prepare(const Conditions & c) const {
+    // Allocators can reuse every K/V address between sentences on a long-lived engine.
+    static std::atomic<uint64_t> next_generation{1};
     Prepared p;
+    p.generation = next_generation.fetch_add(1, std::memory_order_relaxed);
     const std::vector<float> * rows[] = {&c.text, &c.untagged, &c.speaker, &c.speaker_noise, &c.caption, &c.style};
     const int64_t tokens[] = {c.text_tokens, c.untagged_tokens, c.speaker_tokens, c.speaker_noise.empty() ? 0 : c.speaker_tokens,
                               c.caption_tokens, c.style_tokens};
@@ -168,15 +172,24 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
     const int64_t head_dim = dim_ / heads_, half = heads_ / 2, nb = (int64_t) branches.size(), rows_all = nb * s;
     const float attention_scale = 1.0f / std::sqrt((float) head_dim);
 
-    // RoPE's angles: frame f turns pair j of a head by f * theta^(-2j / head_dim).
-    std::vector<float> cos_t((size_t) (s * head_dim / 2)), sin_t(cos_t.size());
-    for (int64_t f = 0; f < s; f++) {
-        for (int64_t j = 0; j < head_dim / 2; j++) {
-            const float angle = (float) f * std::pow(theta_, -2.0f * (float) j / (float) head_dim);
-            cos_t[(size_t) (f * head_dim / 2 + j)] = std::cos(angle);
-            sin_t[(size_t) (f * head_dim / 2 + j)] = std::sin(angle);
+    // RoPE's angles: frame f turns pair j of a head by f * theta^(-2j / head_dim). Cached across steps and requests.
+    const int64_t half_dim = head_dim / 2;
+    if (s > rope_frames_) {
+        cos_t_.resize((size_t) (s * half_dim));
+        sin_t_.resize((size_t) (s * half_dim));
+        std::vector<float> inv_freq((size_t) half_dim);
+        for (int64_t j = 0; j < half_dim; j++) inv_freq[(size_t) j] = std::pow(theta_, -2.0f * (float) j / (float) head_dim);
+        for (int64_t f = rope_frames_; f < s; f++) {
+            for (int64_t j = 0; j < half_dim; j++) {
+                const float angle = (float) f * inv_freq[(size_t) j];
+                cos_t_[(size_t) (f * half_dim + j)] = std::cos(angle);
+                sin_t_[(size_t) (f * half_dim + j)] = std::sin(angle);
+            }
         }
+        rope_frames_ = s;
     }
+    const float * cos_t = cos_t_.data();
+    const float * sin_t = sin_t_.data();
     auto rows = [&](const auto & f) {
         parallel_for((rows_all + 15) / 16, [&](int64_t c) {
             for (int64_t r = c * 16; r < std::min(rows_all, c * 16 + 16); r++) f(r);
@@ -186,28 +199,47 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
     auto heads_of = [&](float * a, int64_t f, const float * w) {
         rms_norm(a, heads_, head_dim, eps_);
         for (int64_t e = 0; e < dim_; e++) a[e] *= w[e];
+        const float * cf = cos_t + f * half_dim;
+        const float * sf = sin_t + f * half_dim;
         for (int64_t h = 0; h < half; h++) {
             float * v = a + h * head_dim;
-            for (int64_t j = 0; j < head_dim / 2; j++) {
-                const float c = cos_t[(size_t) (f * head_dim / 2 + j)], sn = sin_t[(size_t) (f * head_dim / 2 + j)];
+            for (int64_t j = 0; j < half_dim; j++) {
+                const float c = cf[j], sn = sf[j];
                 const float x0 = v[2 * j], x1 = v[2 * j + 1];
                 v[2 * j] = x0 * c - x1 * sn;
                 v[2 * j + 1] = x0 * sn + x1 * c;
             }
         }
     };
-    auto modulate = [&](const std::vector<float> & x, const std::vector<float> & shift, const std::vector<float> & scl) {
-        std::vector<float> h = x;
+    auto modulate_into = [&](const std::vector<float> & x, std::vector<float> & h,
+                             const std::vector<float> & shift, const std::vector<float> & scl) {
         rows([&](int64_t r) {
+            const float * xr = &x[(size_t) (r * dim_)];
             float * hr = &h[(size_t) (r * dim_)];
+            std::copy(xr, xr + dim_, hr);
             rms_norm(hr, 1, dim_, eps_);
             for (int64_t i = 0; i < dim_; i++) hr[i] = hr[i] * (scl[(size_t) i] + 1.0f) + shift[(size_t) i];
         });
-        return h;
     };
     auto add_gated = [&](std::vector<float> & x, const std::vector<float> & d, const std::vector<float> & gate) {
         rows([&](int64_t r) {
-            for (int64_t c = 0; c < dim_; c++) x[(size_t) (r * dim_ + c)] += d[(size_t) (r * dim_ + c)] * gate[(size_t) c];
+            float * xr = &x[(size_t) (r * dim_)];
+            const float * dr = &d[(size_t) (r * dim_)];
+            for (int64_t c = 0; c < dim_; c++) xr[c] += dr[c] * gate[(size_t) c];
+        });
+    };
+    auto add_gated_and_modulate = [&](std::vector<float> & x, const std::vector<float> & d, const std::vector<float> & gate,
+                                      std::vector<float> & h, const std::vector<float> & shift, const std::vector<float> & scl) {
+        rows([&](int64_t r) {
+            float * xr = &x[(size_t) (r * dim_)];
+            const float * dr = &d[(size_t) (r * dim_)];
+            float * hr = &h[(size_t) (r * dim_)];
+            for (int64_t c = 0; c < dim_; c++) {
+                xr[c] += dr[c] * gate[(size_t) c];
+                hr[c] = xr[c];
+            }
+            rms_norm(hr, 1, dim_, eps_);
+            for (int64_t c = 0; c < dim_; c++) hr[c] = hr[c] * (scl[(size_t) c] + 1.0f) + shift[(size_t) c];
         });
     };
     // The sections each branch attends to after the latent's own keys, in the official order.
@@ -223,15 +255,93 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
         if (br.speaker == Branch::Speaker::Noise && p.tokens[Prepared::SpeakerNoise] == 0) throw std::logic_error("a branch attends to speaker noise that was not given");
     }
 
+    if (ane_ && ane_->full_dit() && !block) {
+        std::vector<std::vector<std::vector<Ane::FullCond>>> conds((size_t) layers_, std::vector<std::vector<Ane::FullCond>>((size_t) nb));
+        for (int64_t i = 0; i < layers_; i++) {
+            const Prepared::Block & pb = p.blocks[(size_t) i];
+            const bool scaling = i < scale.layers && scale.factor != 1;
+            for (int64_t br = 0; br < nb; br++) {
+                auto & list = conds[(size_t) i][(size_t) br];
+                for (int section : sections[(size_t) br]) {
+                    const int64_t n = p.tokens[section];
+                    if (n <= 0) continue;
+                    const float sf = (scaling && (section == Prepared::Speaker || section == Prepared::SpeakerNoise)) ? scale.factor : 1.0f;
+                    list.push_back({pb.k[section].data(), pb.v[section].data(), n, sf});
+                }
+            }
+        }
+        std::vector<const float *> mod_ptrs((size_t) (layers_ * 6));
+        for (int64_t i = 0; i < layers_; i++) {
+            const Modulation & m = mods[(size_t) i];
+            mod_ptrs[(size_t) (i * 6 + 0)] = m.attn_scale.data();
+            mod_ptrs[(size_t) (i * 6 + 1)] = m.attn_shift.data();
+            mod_ptrs[(size_t) (i * 6 + 2)] = m.attn_gate.data();
+            mod_ptrs[(size_t) (i * 6 + 3)] = m.ffn_scale.data();
+            mod_ptrs[(size_t) (i * 6 + 4)] = m.ffn_shift.data();
+            mod_ptrs[(size_t) (i * 6 + 5)] = m.ffn_gate.data();
+        }
+        std::vector<float> v_out;
+        if (ane_->full_step(x_in.data(), s, latent_dim_, nb, p.generation, conds, cos_t, sin_t, mod_ptrs, v_out)) {
+            return v_out;
+        }
+    }
+
     std::vector<float> x0 = linears_.apply("dit.in_proj.weight", x_in, s), x((size_t) (rows_all * dim_));
     for (int64_t b = 0; b < nb; b++) std::copy(x0.begin(), x0.end(), x.begin() + b * s * dim_);
-    std::vector<float> keys, values, y((size_t) (rows_all * dim_));
+    std::vector<float> h((size_t) (rows_all * dim_)), y((size_t) (rows_all * dim_));
+    modulate_into(x, h, mods[0].attn_shift, mods[0].attn_scale);
+    if (ane_ && ane_->fused() && !block) {
+        ane_->begin_step(x, (int) rows_all);
+        Qkvg projections = ane_->qkvg(0, h);
+        for (int64_t i = 0; i < layers_; i++) {
+            const std::string b = "dit.blk." + std::to_string(i) + ".";
+            const Modulation & m = mods[(size_t) i];
+            const Prepared::Block & pb = p.blocks[(size_t) i];
+            auto & q = projections.q;
+            auto & k = projections.k;
+            auto & v = projections.v;
+            auto & g = projections.gate;
+            const float * q_norm = m_.tensor(b + "q_norm").f32(), * k_norm = m_.tensor(b + "k_norm").f32();
+            rows([&](int64_t r) {
+                heads_of(&q[(size_t) (r * dim_)], r % s, q_norm);
+                heads_of(&k[(size_t) (r * dim_)], r % s, k_norm);
+            });
+            const bool scaling = i < scale.layers && scale.factor != 1;
+            AttentionSegment segs[1 + Prepared::Sections];
+            for (int64_t br = 0; br < nb; br++) {
+                int64_t nseg = 0;
+                int64_t total_kv_rows = s;
+                segs[nseg++] = {&k[(size_t) (br * s * dim_)], &v[(size_t) (br * s * dim_)], s, 1.0f};
+                for (int section : sections[(size_t) br]) {
+                    const int64_t n = p.tokens[section];
+                    if (n <= 0) continue;
+                    const float sf = (scaling && (section == Prepared::Speaker || section == Prepared::SpeakerNoise)) ? scale.factor : 1.0f;
+                    segs[nseg++] = {pb.k[section].data(), pb.v[section].data(), n, sf};
+                    total_kv_rows += n;
+                }
+                count_macs(2.0 * s * (double) (total_kv_rows * dim_));
+                k_.attention_segments(&q[(size_t) (br * s * dim_)], s, segs, nseg, heads_, head_dim,
+                                      attention_scale, &y[(size_t) (br * s * dim_)]);
+            }
+            k_.sigmoid_gate(y.data(), g.data(), (int64_t) y.size());
+            if (i + 1 < layers_) {
+                const Modulation & m_next = mods[(size_t) (i + 1)];
+                projections = ane_->bridge((int) i, y, m.attn_gate.data(), m.ffn_scale.data(),
+                                           m.ffn_shift.data(), m.ffn_gate.data(),
+                                           m_next.attn_scale.data(), m_next.attn_shift.data());
+            } else {
+                return ane_->tail(y, m.attn_gate.data(), m.ffn_scale.data(), m.ffn_shift.data(),
+                                  m.ffn_gate.data(), (int) latent_dim_);
+            }
+        }
+    }
+    // Only the original per-layer bundles contain standalone QKVG and FFN graphs.
+    const bool use_layer_graphs = ane_ && !ane_->full_dit() && !ane_->fused();
     for (int64_t i = 0; i < layers_; i++) {
         const std::string b = "dit.blk." + std::to_string(i) + ".";
         const Modulation & m = mods[(size_t) i];
         const Prepared::Block & pb = p.blocks[(size_t) i];
-        std::vector<float> h = modulate(x, m.attn_shift, m.attn_scale);
-        auto projections = ane_ ? ane_->qkvg(static_cast<int>(i), h) :
+        auto projections = use_layer_graphs ? ane_->qkvg(static_cast<int>(i), h) :
             Qkvg{linears_.apply(b + "attn_q", h, rows_all), linears_.apply(b + "attn_k", h, rows_all),
                  linears_.apply(b + "attn_v", h, rows_all), linears_.apply(b + "attn_gate", h, rows_all)};
         auto & q = projections.q;
@@ -244,37 +354,41 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
             heads_of(&k[(size_t) (r * dim_)], r % s, k_norm);
         });
         const bool scaling = i < scale.layers && scale.factor != 1;
+        AttentionSegment segs[1 + Prepared::Sections];
         for (int64_t br = 0; br < nb; br++) {
-            keys.assign(k.begin() + br * s * dim_, k.begin() + (br + 1) * s * dim_);
-            values.assign(v.begin() + br * s * dim_, v.begin() + (br + 1) * s * dim_);
+            int64_t nseg = 0;
+            int64_t total_kv_rows = s;
+            segs[nseg++] = {&k[(size_t) (br * s * dim_)], &v[(size_t) (br * s * dim_)], s, 1.0f};
             for (int section : sections[(size_t) br]) {
-                const size_t from = keys.size();
-                keys.insert(keys.end(), pb.k[section].begin(), pb.k[section].end());
-                values.insert(values.end(), pb.v[section].begin(), pb.v[section].end());
-                if (scaling && (section == Prepared::Speaker || section == Prepared::SpeakerNoise)) {
-                    for (size_t e = from; e < keys.size(); e++) {
-                        keys[e] *= scale.factor;
-                        values[e] *= scale.factor;
-                    }
-                }
+                const int64_t n = p.tokens[section];
+                if (n <= 0) continue;
+                const float sf = (scaling && (section == Prepared::Speaker || section == Prepared::SpeakerNoise)) ? scale.factor : 1.0f;
+                segs[nseg++] = {pb.k[section].data(), pb.v[section].data(), n, sf};
+                total_kv_rows += n;
             }
-            count_macs(2.0 * s * (double) keys.size());
-            k_.attention(&q[(size_t) (br * s * dim_)], s, keys.data(), values.data(), (int64_t) keys.size() / dim_, heads_, head_dim,
-                         attention_scale, &y[(size_t) (br * s * dim_)]);
+            count_macs(2.0 * s * (double) (total_kv_rows * dim_));
+            k_.attention_segments(&q[(size_t) (br * s * dim_)], s, segs, nseg, heads_, head_dim,
+                                  attention_scale, &y[(size_t) (br * s * dim_)]);
         }
         k_.sigmoid_gate(y.data(), g.data(), (int64_t) y.size());
-        add_gated(x, linears_.apply(b + "attn_o", y, rows_all), m.attn_gate);
+        add_gated_and_modulate(x, linears_.apply(b + "attn_o", y, rows_all), m.attn_gate, h, m.ffn_shift, m.ffn_scale);
 
-        h = modulate(x, m.ffn_shift, m.ffn_scale);
-        if (ane_) {
-            add_gated(x, ane_->ffn(static_cast<int>(i), h), m.ffn_gate);
+        std::vector<float> ffn_out;
+        if (use_layer_graphs) {
+            ffn_out = ane_->ffn(static_cast<int>(i), h);
         } else {
             std::vector<float> a = linears_.apply(b + "ffn_gate", h, rows_all);
             const std::vector<float> u = linears_.apply(b + "ffn_up", h, rows_all);
             k_.swiglu(a.data(), u.data(), (int64_t) a.size());
-            add_gated(x, linears_.apply(b + "ffn_down", a, rows_all), m.ffn_gate);
+            ffn_out = linears_.apply(b + "ffn_down", a, rows_all);
         }
-        if (block) block((int) i, x);
+        if (i + 1 < layers_ && !block) {
+            add_gated_and_modulate(x, ffn_out, m.ffn_gate, h, mods[(size_t) (i + 1)].attn_shift, mods[(size_t) (i + 1)].attn_scale);
+        } else {
+            add_gated(x, ffn_out, m.ffn_gate);
+            if (block) block((int) i, x);
+            if (i + 1 < layers_) modulate_into(x, h, mods[(size_t) (i + 1)].attn_shift, mods[(size_t) (i + 1)].attn_scale);
+        }
     }
     const float * out_norm = m_.tensor("dit.out_norm").f32();
     rows([&](int64_t r) {

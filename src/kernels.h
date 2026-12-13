@@ -54,6 +54,14 @@ struct Snake {
     const float * inv_alpha;
 };
 
+/** A contiguous segment of keys and values [rows, heads * head_dim] with an optional scale factor. */
+struct AttentionSegment {
+    const float * k;
+    const float * v;
+    int64_t rows;
+    float scale;
+};
+
 /*
  * Activations are time-major: a [T, C] array holds frame t's C channels at x + t * C.
  */
@@ -88,6 +96,10 @@ struct Kernels {
      */
     void (*attention)(const float * q, int64_t n_q, const float * k, const float * v, int64_t n_kv, int64_t heads,
                       int64_t head_dim, float scale, float * y);
+
+    /** Multi-segment attention without copying K/V segments into a contiguous buffer. */
+    void (*attention_segments)(const float * q, int64_t n_q, const AttentionSegment * segments, int64_t num_segments,
+                               int64_t heads, int64_t head_dim, float scale, float * y);
 
     void (*swiglu)(float * a, const float * b, int64_t n);
 

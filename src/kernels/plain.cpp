@@ -229,6 +229,29 @@ void attention(const float * q, int64_t n_q, const float * k, const float * v, i
     }
 }
 
+void attention_segments(const float * q, int64_t n_q, const AttentionSegment * segments, int64_t num_segments,
+                        int64_t heads, int64_t head_dim, float scale, float * y) {
+    const int64_t width = heads * head_dim;
+    int64_t n_kv = 0;
+    for (int64_t s = 0; s < num_segments; s++) n_kv += segments[s].rows;
+    std::vector<float> ks((size_t) (n_kv * width)), vs((size_t) (n_kv * width));
+    int64_t off = 0;
+    for (int64_t s = 0; s < num_segments; s++) {
+        const size_t n = (size_t) (segments[s].rows * width);
+        if (segments[s].scale == 1.0f) {
+            std::copy(segments[s].k, segments[s].k + n, ks.begin() + off);
+            std::copy(segments[s].v, segments[s].v + n, vs.begin() + off);
+        } else {
+            for (size_t i = 0; i < n; i++) {
+                ks[(size_t) off + i] = segments[s].k[i] * segments[s].scale;
+                vs[(size_t) off + i] = segments[s].v[i] * segments[s].scale;
+            }
+        }
+        off += (int64_t) n;
+    }
+    attention(q, n_q, ks.data(), vs.data(), n_kv, heads, head_dim, scale, y);
+}
+
 void swiglu(float * a, const float * b, int64_t n) {
     for (int64_t i = 0; i < n; i++) a[i] = a[i] / (1.0f + std::exp(-a[i])) * b[i];
 }
@@ -241,7 +264,7 @@ void sigmoid_gate(float * y, const float * g, int64_t n) {
 
 const Kernels & plain_kernels() {
     static const Kernels k{"plain", Precision::F32, pack, conv1d, conv_transpose, snake, snake_conv1d,
-                           snake_conv_transpose, attention, swiglu, sigmoid_gate};
+                           snake_conv_transpose, attention, attention_segments, swiglu, sigmoid_gate};
     return k;
 }
 

@@ -1,6 +1,42 @@
 # iPhone Duo での音声合成
 
-## 最初の PCM が届くまでの時間
+## v4 の12層 DiT と復号器の最適化
+
+2026年12月13日、iPhone Duo（iPhone19,4、iOS 27.2.1）で v4 変換モデルを測定しました。前版の分割復号の保存済み結果と比較しています。時間は合成開始からのミリ秒で、中央値（最小〜最大）です。RTFx は音声の長さを合成完了時間で割った値です。
+
+| モデル | 音声 | 前版の分割・完了（ms） | v4・完了（ms） | 速度比 | v4・最初の PCM（ms） | v4 の RTFx |
+|---|---:|---:|---:|---:|---:|---:|
+| v5-mf | 1.16秒 | 197（189〜201） | 104（99〜134） | 1.88倍 | 91（84〜109） | 11.11 |
+| v5-mf | 3.64秒 | 307（285〜328） | 179（172〜190） | 1.71倍 | 132（125〜147） | 20.31 |
+| v5-mf | 9.24秒 | 731（725〜771） | 408（404〜436） | 1.79倍 | 287（283〜326） | 22.62 |
+| v5 | 1.16秒 | 1150（1121〜1191） | 380（374〜383） | 3.03倍 | 365（358〜368） | 3.05 |
+| v5 | 3.64秒 | 1638（1583〜1703） | 582（574〜593） | 2.82倍 | 534（526〜545） | 6.26 |
+| v5 | 9.24秒 | 5323（5282〜5367） | 1139（1117〜1206） | 4.67倍 | 1018（1002〜1087） | 8.11 |
+
+- Release、Q8_0、参照音声なし、seed 42、6スレッドです。v5-mf は4ステップ、v5 は40ステップです。各条件で1回ウォームアップしてから5回測定し、モデル読み込み、検査と WAV 書き込みを除きました。最初の PCM は C++ コールバックに届くまでの時間で、Swift へのコピーやスピーカーの遅延を含みません。
+- 1.16秒は「ありがとう。」、3.64秒は「おはようございます。今日はいい天気ですね。」、9.24秒は「電車が到着するまで、あと少し時間があります。窓の外には、雪をかぶった山が見えました。」です。出力は48 kHzのモノラルで、それぞれ55,680、174,720、443,520サンプルです。
+- 前版は下記の `results/streaming/trial3-mf.jsonl` と `results/streaming/cooled-v5.jsonl` を使いました。前版は温度状態 `fair`、v4 の採用した全30回は前後とも `nominal` でした。同時の交互比較ではないため、温度や測定時刻の差も速度比に影響している可能性があります。
+- 全30回でエラー、無音、非有限値、クリッピングはありませんでした。ただし v5 短文の最初の試行は Core ML が `functionName` に関する読み込みエラーを返し、計測前に失敗しました。アプリを再起動した再試行では完了しました。初回の失敗は `results/ios-opt/v5_short_attempt1.json` に残しています。
+- `MLComputePlan` が ANE を優先する `conv` は88件中88件でした。実行時の全演算の割り当てや ANE 占有率は直接測定していません。消費電力、冷間起動の待ち時間、今回の実アプリでのピークメモリは評価していません。
+
+DiT は正規化、RoPE、attention、FFN を含む12層を1回の Core ML 呼び出しにまとめました。`tools/export.py` は既定で v4 の複数関数を持つ FP16 モデルを生成します。入力長と条件トークン数に合う形状を選び、最大512フレーム、条件256トークンまで処理します。収まる形状がない場合は CPU の DiT 計算に戻ります。参照音声や長い条件を使う場合に上表の速度を保証するものではありません。
+
+復号器の v4 は最後の2段をまとめ、8倍アップサンプリングを畳み込みと PixelShuffle に置き換えました。これにより、旧版で精度のため CPU に残した8倍処理も FP16 の Core ML グラフで実行します。一部の前後処理や短い入力では CPU を使います。テキスト処理、条件の準備、ガイダンスなども CPU で処理します。
+
+### 保存済み WAV の比較
+
+v4 の16ビット WAV を、同文・seed 42の以前の iPhone 出力と比較しました。サンプル数は全6条件で一致しました。波形 SNR は下表の通りで、完全一致ではありません。
+
+| モデル | 1.16秒 | 3.64秒 | 9.24秒 |
+|---|---:|---:|---:|
+| v5-mf | 26.67 dB | 17.95 dB | 18.44 dB |
+| v5 | 19.19 dB | 9.89 dB | 22.10 dB |
+
+比較元は `results/optimization/short`、`results/optimization/final`、`results/optimization/longer` の `mf-new.wav` と `v5-new.wav` です。時間比較に使った分割復号版は、この前の復号器最適化版と波形が一致していました。今回は WAV 変換前の Float32 同士の比較、試聴、自然さや発音の主観評価は行っていません。
+
+生データと音声は `results/ios-opt/{mf,v5}_{short,medium,long}.{json,wav}` にあります。モデルとこれらの実測ファイルは Git 管理外です。v4 を再現するには、現行の実行ファイルと、再変換した `mf.ane`、`v5.ane`、`codec.ane` をそろえ、下記のセットアップ後に `mf stream 5` または `v5 stream 5` で測定します。
+
+## 従来の分割復号と一括合成の比較
 
 2026年12月13日、iPhone Duo（iPhone19,4、iOS 27.2.1）で、一括合成の `4f7a9ba` と分割復号を比較しました。時間は合成開始からのミリ秒で、中央値（最小〜最大）です。RTFx は音声の長さを分割復号の完了時間で割っています。
 
@@ -22,7 +58,7 @@
 
 実機の別の Swift アプリでも両モデルでキャンセル後の再合成を確認しました。3.64秒の音声を29回に分けて受け取り、一括合成と同じ PCM を得られました。通常の計測アプリで保存した9.24秒の音声は、ローカルの `results/streaming/mf-stream.wav` と `results/streaming/v5-stream.wav` にあります。どちらも従来版の WAV とバイト単位で一致しました。このファイル確認時の温度状態は `serious` で、所要時間は上の表に含めていません。
 
-現在の分割復号を測るには、下記の実機セットアップ後に `stream` を指定します。
+現行版の分割復号を測るには、下記の実機セットアップ後に `stream` を指定します。
 
 ```sh
 xcrun devicectl device process launch --device "$DEVICE" --terminate-existing \
@@ -31,7 +67,7 @@ xcrun devicectl device process launch --device "$DEVICE" --terminate-existing \
 
 `Documents/mf-stream.json` の各行に `first_pcm_seconds`、`synthesis_seconds`、`pcm_blocks` が入ります。音声は `Documents/mf-stream.wav` に保存されます。`v5` も同様です。`stream` は現行版の計測用で、旧版との同時比較やピークメモリのサンプリングは行いません。
 
-## 初版と復号器の最適化後を比較する
+## 以前の復号器最適化と初版の比較
 
 2026年12月13日、iPhone Duo（iPhone19,4、iOS 27.2.1）で「おはようございます。今日はいい天気ですね。」を合成しました。初版 `98eb3e7` と最適化後 `19ba2e1` はともに ANE 併用です。各モデルとも出力は48 kHz、174,720サンプル（3.64秒）でした。
 
@@ -47,7 +83,7 @@ Release、Q8_0、参照音声なし、seed 42、独自スレッドプールは2�
 | v5-mf | 0.158 → 0.129秒 | 0.527 → 0.152秒 | 96 → 147 | 0.091 |
 | v5 | 1.826 → 1.615秒 | 0.593 → 0.157秒 | 960 → 1,011 | 0.500 |
 
-両モデルで最も大きく短縮したのは波形復号です。v5 では今も40ステップのサンプリングが合成時間の約89%を占めます。`MLComputePlan` で ANE が優先された `conv` は全73件でした。転置畳み込みはこの集計に含めていません。実行時のデバイス割り当ては直接測定していません。
+この最適化で最も大きく短縮したのは両モデルとも波形復号です。この時点の v5 では40ステップのサンプリングが合成時間の約89%を占めました。`MLComputePlan` で ANE が優先された `conv` は全73件でした。転置畳み込みはこの集計に含めていません。実行時のデバイス割り当ては直接測定していません。
 
 ### 波形を保つために残した計算
 
@@ -87,13 +123,13 @@ v5 は同じ時間で合成できる音声の長さが約 1.97 倍になりま�
 
 ## 実機で再現する
 
-初版との比較には Git 履歴に `98eb3e7` が必要です。ビルド時にこのコミットからソースを取り出します。現行版の CPU と ANE 併用だけを比べる場合は下の設定を `-DIRODORI_REFERENCE=OFF` にします。
+現行版の計測には下の設定で `-DIRODORI_REFERENCE=OFF` を使います。初版の記録を再現する `compare` モードは旧形式の DiT 変換モデルを使う過去の比較用です。Git 履歴に `98eb3e7` が必要で、ビルド時にこのコミットからソースを取り出します。v4 変換モデルと初版の組み合わせでは使えません。
 
 [モデルの準備](../README.md) を済ませます。開発者モードを有効にしたペアリング済みの実機を使います。`DEVICE` には `xcrun devicectl list devices` の実機識別子を設定します。`PROFILE` は端末と `org.irodori.ane.bench` が対象の開発用プロファイル、`IDENTITY` は対応する Apple Development 署名 ID です。署名スクリプトにはこの2つの環境変数を渡します。
 
 ```sh
 cmake -S . -B build-ios -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
-  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 -DCMAKE_BUILD_TYPE=Release -DIRODORI_REFERENCE=ON
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 -DCMAKE_BUILD_TYPE=Release -DIRODORI_REFERENCE=OFF
 cmake --build build-ios -j 2
 ios/sign.sh
 app=org.irodori.ane.bench
@@ -106,18 +142,17 @@ xcrun devicectl device copy to --device "$DEVICE" --domain-type appDataContainer
 
 ```sh
 xcrun devicectl device process launch --device "$DEVICE" --terminate-existing \
-  --console "$app" mf compare 5
+  --console "$app" mf stream 5
 ```
 
-画面に完了が表示されたら Ctrl+C で終了し、`mf` を `v5` に替えてもう一度実行します。アプリを手動で開くと、既定で v5-mf の ANE 併用版だけを実行します。
+画面に完了が表示されたら Ctrl+C で終了し、結果を保存してから `mf` を `v5` に替えて実行します。アプリを手動で開くと、既定で v5-mf の ANE 併用版だけを実行します。
 
 ```sh
 mkdir -p results/recheck
-for file in mf-compare.json v5-compare.json mf-old.wav mf-new.wav v5-old.wav v5-new.wav; do
+for file in mf-stream.json v5-stream.json mf-stream.wav v5-stream.wav; do
   xcrun devicectl device copy from --device "$DEVICE" --domain-type appDataContainer \
     --domain-identifier "$app" --source "Documents/$file" --destination "results/recheck/$file"
 done
-python3 tests/device_results.py results/recheck
 ```
 
-`compare` の代わりに `both` を指定すると現行版の CPU と ANE 併用を測れます。転送するファイルは `mf.json`、`v5.json`、`mf-ane.wav`、`mf-cpu.wav`、`v5-ane.wav`、`v5-cpu.wav` です。比較モードごとに別の出力先を使います。入力を変更するときは回数の後に引用符で囲んだ文章を渡します。
+`stream` の代わりに `both` を指定すると現行版の CPU と ANE 併用を測れます。転送するファイルは `mf.json`、`v5.json`、`mf-ane.wav`、`mf-cpu.wav`、`v5-ane.wav`、`v5-cpu.wav` です。測定条件ごとに別の出力先を使います。入力を変更するときは回数の後に引用符で囲んだ文章を渡します。JSON の `status` が `complete`、`errors` が0、`summary` の測定数が5であることを確認します。`tests/device_results.py` は過去の `compare` 用で、`stream` の検証には使いません。

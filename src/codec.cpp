@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -91,7 +92,10 @@ void Codec::count_decoded(size_t block, int64_t rows, int64_t channels) const {
 std::vector<float> Codec::decode_tail(float * x, int64_t rows, const Sink & sink) const {
     const Conv & up = conv("codec.dec.blk.2.up");
     const int64_t rate = rates_[2], final_rate = rates_[3];
-    const auto mid = ane_->decoder_tile(2), last = ane_->decoder_tile(3);
+    const int tail_mode = ane_->decoder_tail_mode();
+    const bool fused_tail = tail_mode >= 1;
+    const auto mid = ane_->decoder_tile(2);
+    const auto last = fused_tail ? mid : ane_->decoder_tile(3);
     const int64_t total = rows * rate;
     const auto & final_up = conv("codec.dec.blk.3.up");
     if (up.k != rate * 2 || final_up.in != up.out || final_up.k != final_rate * 2)
@@ -101,39 +105,102 @@ std::vector<float> Codec::decode_tail(float * x, int64_t rows, const Sink & sink
     count_macs((double) total * final_rate * 2 * final_up.in * final_up.out);
     count_decoded(3, total * final_rate, final_up.out);
 
-    const int64_t batch = std::min(total, 4 * mid.size);
-    std::unique_ptr<float[]> expanded(new float[(batch + 4 * rate) * up.out]);
-    std::unique_ptr<float[]> pending(new float[(mid.size + last.size) * up.out]);
+    if (tail_mode == 2) {
+        // Full Stage 2 (8x PixelShuffle + resblocks) + Stage 3 (2x up + resblocks + out + tanh) on ANE.
+        const int64_t out_rate = rate * final_rate;
+        std::vector<float> samples(sink ? mid.size * out_rate : rows * out_rate);
+        for (int64_t written = 0; written < rows;) {
+            const auto start = mid.start(written, rows);
+            const auto end = mid.end(start, rows);
+            float * output = samples.data() + (sink ? 0 : written * out_rate);
+            ane_->decode_tile(2, x + start * up.in, written - start, end - written, output);
+            if (sink) sink(output, (end - written) * out_rate);
+            written = end;
+        }
+        if (sink) return {};
+        return samples;
+    }
+
+    const int64_t batch = std::min(total, (fused_tail ? 3 : 2) * mid.size);
+    const size_t buf_elems = (size_t) ((batch + 4 * rate) * up.out);
+    std::unique_ptr<float[]> expanded[2] = {std::unique_ptr<float[]>(new float[buf_elems]),
+                                            std::unique_ptr<float[]>(new float[buf_elems])};
+    std::unique_ptr<float[]> pending(fused_tail ? nullptr : new float[(mid.size + last.size) * up.out]);
     std::vector<float> samples(sink ? last.size * final_rate : total * final_rate);
     const Snake activation = snake("codec.dec.blk.2.snake");
     k_.snake(x, x, rows, up.in, activation.alpha, activation.inv_alpha);
-    int64_t base = 0, written = 0, left = 0, limit = 0;
-    for (int64_t ready = 0; ready < total;) {
-        const auto start = mid.start(ready, total);
-        const auto end = mid.end(start, total);
-        if (start + mid.size > limit) {
-            limit = std::min(total, start + batch);
-            constexpr int64_t transpose_halo = 1;
-            left = std::max<int64_t>(0, start / rate - transpose_halo);
-            const auto right = std::min(rows, (limit + rate - 1) / rate + transpose_halo);
-            k_.conv_transpose(x + left * up.in, right - left, up.w, up.bias, rate, expanded.get());
+
+    // Precompute the list of mid tiles and group them into CPU conv_transpose batches (first batch = 1 tile for low TTFP).
+    struct TileRange { int64_t ready, start, end; };
+    std::vector<TileRange> tiles;
+    for (int64_t r = 0; r < total;) {
+        const auto s = mid.start(r, total);
+        const auto e = mid.end(s, total);
+        tiles.push_back({r, s, e});
+        r = e;
+    }
+    struct Batch { size_t first_tile, last_tile; int64_t left, right; };
+    std::vector<Batch> batches;
+    for (size_t i = 0; i < tiles.size();) {
+        const int64_t bstart = tiles[i].start;
+        const int64_t blimit = std::min(total, bstart + (i == 0 ? mid.size : batch));
+        size_t j = i + 1;
+        while (j < tiles.size() && tiles[j].start + mid.size <= blimit) j++;
+        constexpr int64_t transpose_halo = 1;
+        const int64_t left = std::max<int64_t>(0, bstart / rate - transpose_halo);
+        const int64_t end_pos = tiles[j - 1].start + mid.size;
+        const int64_t right = std::min(rows, (end_pos + rate - 1) / rate + transpose_halo);
+        batches.push_back({i, j, left, right});
+        i = j;
+    }
+
+    auto run_upsample = [&](const Batch & b, float * dst) {
+        k_.conv_transpose(x + b.left * up.in, b.right - b.left, up.w, up.bias, rate, dst);
+    };
+
+    int cur = 0;
+    std::future<void> prefetch;
+    if (!batches.empty()) run_upsample(batches[0], expanded[cur].get());
+
+    int64_t base = 0, written = 0;
+    for (size_t bi = 0; bi < batches.size(); bi++) {
+        if (bi > 0) {
+            prefetch.get();
+            cur ^= 1;
         }
-        ane_->decode_tile(2, expanded.get() + (start - left * rate) * up.out, ready - start,
-                          end - ready, pending.get() + (ready - base) * up.out);
-        ready = end;
-        while (written < total) {
-            const auto from = last.start(written, total);
-            if (from + last.size > ready) {
-                std::memmove(pending.get(), pending.get() + (from - base) * up.out,
-                             (ready - from) * up.out * sizeof(float));
-                base = from;
-                break;
+        if (bi + 1 < batches.size()) {
+            float * next_buf = expanded[cur ^ 1].get();
+            const Batch next_batch = batches[bi + 1];
+            prefetch = std::async(std::launch::async, [=] { run_upsample(next_batch, next_buf); });
+        }
+        const Batch & b = batches[bi];
+        const float * cur_buf = expanded[cur].get();
+        for (size_t ti = b.first_tile; ti < b.last_tile; ti++) {
+            const auto & tile = tiles[ti];
+            if (fused_tail) {
+                float * output = samples.data() + (sink ? 0 : tile.ready * final_rate);
+                ane_->decode_tile(2, cur_buf + (tile.start - b.left * rate) * up.out, tile.ready - tile.start,
+                                  tile.end - tile.ready, output);
+                if (sink) sink(output, (tile.end - tile.ready) * final_rate);
+                continue;
             }
-            const auto until = last.end(from, total);
-            float * output = samples.data() + (sink ? 0 : written * final_rate);
-            ane_->decode_tile(3, pending.get() + (from - base) * up.out, written - from, until - written, output);
-            if (sink) sink(output, (until - written) * final_rate);
-            written = until;
+            ane_->decode_tile(2, cur_buf + (tile.start - b.left * rate) * up.out, tile.ready - tile.start,
+                              tile.end - tile.ready, pending.get() + (tile.ready - base) * up.out);
+            const int64_t ready = tile.end;
+            while (written < total) {
+                const auto from = last.start(written, total);
+                if (from + last.size > ready) {
+                    std::memmove(pending.get(), pending.get() + (from - base) * up.out,
+                                 (ready - from) * up.out * sizeof(float));
+                    base = from;
+                    break;
+                }
+                const auto until = last.end(from, total);
+                float * output = samples.data() + (sink ? 0 : written * final_rate);
+                ane_->decode_tile(3, pending.get() + (from - base) * up.out, written - from, until - written, output);
+                if (sink) sink(output, (until - written) * final_rate);
+                written = until;
+            }
         }
     }
     if (sink) return {};
@@ -147,7 +214,10 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     if (in_proj.in != latent_dim_) throw std::runtime_error("codec.dec.in_proj does not read the latent");
     const Conv & conv_in = conv("codec.dec.conv_in");
     const auto mid = ane_ && !stage ? ane_->decoder_tile(2).size : 0;
-    const bool windowed = mid && t * rates_[0] * rates_[1] * rates_[2] >= std::max(mid, ane_->decoder_tile(3).size);
+    const int tail_mode = ane_ && !stage ? ane_->decoder_tail_mode() : 0;
+    const auto tail_min = tail_mode == 0 && ane_ && !stage ? ane_->decoder_tile(3).size : mid;
+    const int64_t tail_input_rows = tail_mode == 2 ? (t * rates_[0] * rates_[1]) : (t * rates_[0] * rates_[1] * rates_[2]);
+    const bool windowed = mid && tail_input_rows >= std::max(mid, tail_min);
     int64_t most = t * std::max(in_proj.out, conv_in.out);
     for (size_t b = 0, s = 1; b < (windowed ? 2 : rates_.size()); b++) {
         s *= rates_[b];
@@ -188,13 +258,15 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         if (windowed && b == 2) return decode_tail(x, t, sink);
         count_macs((double) t * rates_[b] * 2 * c * up.out);
         const bool accelerate = ane_ && !stage;
-        bool decoded = accelerate && b != 2 &&
-                       ane_->decode_stage(b, x, t, c, b == 3 ? 1 : up.out, rates_[b], a);
+        bool decoded = accelerate && b < 2 &&
+                       ane_->decode_stage(b, x, t, c, up.out, rates_[b], a);
+        if (!decoded && accelerate && b == 3 && !ane_->decoder_tail_mode())
+            decoded = ane_->decode_stage(b, x, t, c, 1, rates_[b], a);
         if (!decoded) k_.snake_conv_transpose(x, t, snake(blk + ".snake"), x, up.w, up.bias, rates_[b], a);
         std::swap(x, a);
         t *= rates_[b];
         c = up.out;
-        if (accelerate && b == 2 && ane_->decode_stage(b, x, t, c, c, 1, a)) {
+        if (accelerate && b == 2 && !ane_->decoder_tail_mode() && ane_->decode_stage(b, x, t, c, c, 1, a)) {
             std::swap(x, a);
             decoded = true;
         }

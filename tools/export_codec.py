@@ -39,7 +39,7 @@ def values(tensors, name):
     return np.ascontiguousarray(result)
 
 
-def stage_program(tensors, stage):
+def stage_program(tensors, stage, fuse_tail=False):
     prefix = f"codec.dec.blk.{stage.index}"
 
     def snake(x, name):
@@ -57,11 +57,73 @@ def stage_program(tensors, stage):
                        pad_type="custom", pad=[0, 0, padding, padding],
                        dilations=[1, dilation])
 
+    def run_resblocks(hidden, blk_prefix):
+        for unit, dilation in enumerate((1, 3, 9)):
+            residual = f"{blk_prefix}.res.{unit}"
+            branch = convolution(snake(hidden, residual + ".snake1"),
+                                 residual + ".conv1", dilation)
+            branch = convolution(snake(branch, residual + ".snake2"), residual + ".conv2")
+            hidden = mb.add(x=hidden, y=branch)
+        return hidden
+
+    def pixelshuffle_upsample(x, blk_prefix, stride):
+        # Equivalent to conv_transpose(k=2*stride, stride=stride, pad=stride//2) using conv(k=3, pad=1) + reshape/transpose.
+        # Works around Core ML / ANE conv_transpose(stride=8) precision degradation (9.7 dB -> 53.1 dB).
+        pad = stride // 2
+        w_f32 = gguf.quants.dequantize(
+            tensors[blk_prefix + ".up.weight"].data,
+            tensors[blk_prefix + ".up.weight"].tensor_type,
+        ).reshape(tuple(reversed(tensors[blk_prefix + ".up.weight"].shape.tolist()))).astype(np.float32)
+        b_f16 = values(tensors, blk_prefix + ".up.bias")
+        _, co, ci = w_f32.shape
+        w_ps = np.zeros((stride, co, ci, 3), dtype=np.float16)
+        for r_idx in range(stride):
+            if r_idx < pad:
+                w_ps[r_idx, :, :, 0] = w_f32[r_idx + pad + stride].astype(np.float16)
+                w_ps[r_idx, :, :, 1] = w_f32[r_idx + pad].astype(np.float16)
+            else:
+                w_ps[r_idx, :, :, 1] = w_f32[r_idx + pad].astype(np.float16)
+                w_ps[r_idx, :, :, 2] = w_f32[r_idx - pad].astype(np.float16)
+        w_ps = np.ascontiguousarray(w_ps.reshape(stride * co, ci, 1, 3))
+        b_ps = np.ascontiguousarray(np.tile(b_f16, stride))
+        c = mb.conv(x=x, weight=w_ps, bias=b_ps, pad_type="custom", pad=[0, 0, 1, 1])
+        r1 = mb.reshape(x=c, shape=[1, stride, co, stage.tile])
+        tr = mb.transpose(x=r1, perm=[0, 2, 3, 1])
+        return mb.reshape(x=tr, shape=[1, co, 1, stage.tile * stride])
+
     @mb.program(input_specs=[mb.TensorSpec(shape=(1, stage.channels_in, 1, stage.tile),
                                          dtype=types.fp16)],
                 opset_version=ct.target.iOS18)
     def result(x):
         hidden = x
+        if fuse_tail == "full":
+            # Full Stage 2 (snake + 8x PixelShuffle + resblocks) + Stage 3 (snake + 2x up + resblocks + out + tanh).
+            hidden = snake(hidden, "codec.dec.blk.2.snake")
+            hidden = pixelshuffle_upsample(hidden, "codec.dec.blk.2", 8)
+            hidden = run_resblocks(hidden, "codec.dec.blk.2")
+            hidden = snake(hidden, "codec.dec.blk.3.snake")
+            weights = values(tensors, "codec.dec.blk.3.up.weight").transpose(2, 1, 0)
+            weights = np.ascontiguousarray(weights[:, :, np.newaxis, :])
+            hidden = mb.conv_transpose(
+                x=hidden, weight=weights, bias=values(tensors, "codec.dec.blk.3.up.bias"),
+                strides=[1, 2], pad_type="custom", pad=[0, 0, 1, 1],
+            )
+            hidden = run_resblocks(hidden, "codec.dec.blk.3")
+            hidden = convolution(snake(hidden, "codec.dec.out_snake"), "codec.dec.conv_out")
+            return mb.tanh(x=hidden, name="y")
+        if fuse_tail == "tail":
+            # Stage 2 residual blocks followed directly by Stage 3 upsample, residual blocks, conv_out, tanh.
+            hidden = run_resblocks(hidden, "codec.dec.blk.2")
+            hidden = snake(hidden, "codec.dec.blk.3.snake")
+            weights = values(tensors, "codec.dec.blk.3.up.weight").transpose(2, 1, 0)
+            weights = np.ascontiguousarray(weights[:, :, np.newaxis, :])
+            hidden = mb.conv_transpose(
+                x=hidden, weight=weights, bias=values(tensors, "codec.dec.blk.3.up.bias"),
+                strides=[1, 2], pad_type="custom", pad=[0, 0, 1, 1],
+            )
+            hidden = run_resblocks(hidden, "codec.dec.blk.3")
+            hidden = convolution(snake(hidden, "codec.dec.out_snake"), "codec.dec.conv_out")
+            return mb.tanh(x=hidden, name="y")
         if stage.rate > 1:
             hidden = snake(x, prefix + ".snake")
             weights = values(tensors, prefix + ".up.weight").transpose(2, 1, 0)
@@ -71,12 +133,7 @@ def stage_program(tensors, stage):
                 strides=[1, stage.rate], pad_type="custom",
                 pad=[0, 0, stage.rate // 2, stage.rate // 2],
             )
-        for unit, dilation in enumerate((1, 3, 9)):
-            residual = f"{prefix}.res.{unit}"
-            branch = convolution(snake(hidden, residual + ".snake1"),
-                                 residual + ".conv1", dilation)
-            branch = convolution(snake(branch, residual + ".snake2"), residual + ".conv2")
-            hidden = mb.add(x=hidden, y=branch)
+        hidden = run_resblocks(hidden, prefix)
         if stage.index == 3:
             hidden = convolution(snake(hidden, "codec.dec.out_snake"), "codec.dec.conv_out")
             return mb.tanh(x=hidden, name="y")
@@ -85,7 +142,7 @@ def stage_program(tensors, stage):
     return result
 
 
-def stages_for(reader, tensors):
+def stages_for(reader, tensors, fused=False, tail_tile=4096):
     rates = reader.fields["irodori-tts.codec.decoder_rates"].contents()
     if rates != [12, 10, 8, 2]:
         raise ValueError(f"unsupported decoder rates {rates}")
@@ -118,17 +175,24 @@ def stages_for(reader, tensors):
             convolution(residual + ".conv2", channels[index + 1], channels[index + 1], 1)
     snake("codec.dec.out_snake", 96)
     convolution("codec.dec.conv_out", 96, 1, 7)
-    stages = [Stage(0, 32, 12, 1536, 768, 4), Stage(1, 384, 10, 768, 384, 5),
-              Stage(2, 6144, 1, 192, 192, 39), Stage(3, 3072, 2, 192, 1, 22)]
-    return stages
+    if fused == "full":
+        # Stage 2 (snake + 8x PixelShuffle + resblocks) + Stage 3 (2x up + resblocks + out + tanh) => rate 16, halo 9.
+        return [Stage(0, 24, 12, 1536, 768, 4), Stage(1, 288, 10, 768, 384, 5),
+                Stage(2, tail_tile, 16, 384, 1, 9)]
+    if fused == "tail":
+        # Stage 2 resblocks (halo 39) + Stage 3 (halo 22) => combined input halo 61.
+        return [Stage(0, 24, 12, 1536, 768, 4), Stage(1, 288, 10, 768, 384, 5),
+                Stage(2, tail_tile, 2, 192, 1, 61)]
+    return [Stage(0, 32, 12, 1536, 768, 4), Stage(1, 384, 10, 768, 384, 5),
+            Stage(2, 6144, 1, 192, 192, 39), Stage(3, 3072, 2, 192, 1, 22)]
 
 
-def export(source, destination):
+def export(source, destination, fused="full", tail_tile=512):
     reader = gguf.GGUFReader(str(source))
     tensors = {tensor.name: tensor for tensor in reader.tensors}
-    stages = stages_for(reader, tensors)
+    stages = stages_for(reader, tensors, fused=fused, tail_tile=tail_tile)
     manifest = {
-        "version": 2,
+        "version": 4 if fused == "full" else (3 if fused == "tail" else 2),
         "codec_sha256": reader.fields["irodori-tts.codec.sha256"].contents(),
         "stages": [asdict(stage) for stage in stages],
         "short_input": "cpu",
@@ -145,7 +209,8 @@ def export(source, destination):
         output = Path(temporary) / "bundle"
         output.mkdir()
         for stage in stages:
-            model = ct.convert(stage_program(tensors, stage), source="milinternal",
+            fuse_tail = fused if (fused and stage.index == 2) else False
+            model = ct.convert(stage_program(tensors, stage, fuse_tail=fuse_tail), source="milinternal",
                                convert_to="mlprogram", minimum_deployment_target=ct.target.iOS18,
                                compute_precision=ct.precision.FLOAT16, skip_model_load=True)
             package = Path(temporary) / f"{stage.name}.mlpackage"
@@ -166,8 +231,15 @@ def main():
     parser = argparse.ArgumentParser(description="Export fixed-window DACVAE decoder blocks for Core ML.")
     parser.add_argument("model", type=Path)
     parser.add_argument("--output", type=Path, default=Path("models/codec.ane"))
+    parser.add_argument("--fused", choices=["none", "tail", "full"], default="full",
+                        help="decoder graph mode: full Stage 2+3 on ANE (default, v4), tail-only (v3), or legacy separate (v2)")
+    parser.add_argument("--tail-tile", type=int, help="tile size for fused codec_2 (default 512 for full, 4096 for tail)")
     arguments = parser.parse_args()
-    export(arguments.model, arguments.output)
+    mode = None if arguments.fused == "none" else arguments.fused
+    tail_tile = arguments.tail_tile if arguments.tail_tile is not None else (4096 if mode == "tail" else 512)
+    if mode and not (2 * (61 if mode == "tail" else 9) < tail_tile <= (8192 if mode == "tail" else 1024)):
+        parser.error("tail tile must be 123–8192 for tail or 19–1024 for full")
+    export(arguments.model, arguments.output, fused=mode, tail_tile=tail_tile)
 
 
 if __name__ == "__main__":
