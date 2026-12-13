@@ -39,7 +39,16 @@ def values(tensors, name):
     return np.ascontiguousarray(result)
 
 
-def stage_program(tensors, stage, fuse_tail=False):
+def phase_weights(weights, stride):
+    channels_in, channels_out, height, taps = weights.shape
+    if stride not in (10, 12) or height != 1 or taps != 2 * stride:
+        raise ValueError("phase upsampling requires a 10x or 12x kernel with twice as many taps")
+    pairs = np.stack((weights[:, :, 0, stride:], weights[:, :, 0, :stride]), axis=-1)
+    return np.ascontiguousarray(pairs.transpose(1, 2, 0, 3).reshape(
+        channels_out * stride, channels_in, 1, 2))
+
+
+def stage_program(tensors, stage, fuse_tail=False, phase_upsampling=False):
     prefix = f"codec.dec.blk.{stage.index}"
 
     def snake(x, name):
@@ -91,6 +100,17 @@ def stage_program(tensors, stage, fuse_tail=False):
         tr = mb.transpose(x=r1, perm=[0, 2, 3, 1])
         return mb.reshape(x=tr, shape=[1, co, 1, stage.tile * stride])
 
+    def phase_upsample(x, weights, bias, stride):
+        channels_out = weights.shape[1]
+        width = x.shape[3]
+        hidden = mb.conv(x=x, weight=phase_weights(weights, stride),
+                         bias=np.repeat(bias, stride), pad_type="custom", pad=[0, 0, 1, 1])
+        hidden = mb.reshape(x=hidden, shape=[1, channels_out, stride, width + 1])
+        hidden = mb.transpose(x=hidden, perm=[0, 1, 3, 2])
+        hidden = mb.reshape(x=hidden, shape=[1, channels_out, 1, (width + 1) * stride])
+        return mb.slice_by_size(x=hidden, begin=[0, 0, 0, stride // 2],
+                                size=[1, channels_out, 1, width * stride])
+
     @mb.program(input_specs=[mb.TensorSpec(shape=(1, stage.channels_in, 1, stage.tile),
                                          dtype=types.fp16)],
                 opset_version=ct.target.iOS18)
@@ -128,11 +148,15 @@ def stage_program(tensors, stage, fuse_tail=False):
             hidden = snake(x, prefix + ".snake")
             weights = values(tensors, prefix + ".up.weight").transpose(2, 1, 0)
             weights = np.ascontiguousarray(weights[:, :, np.newaxis, :])
-            hidden = mb.conv_transpose(
-                x=hidden, weight=weights, bias=values(tensors, prefix + ".up.bias"),
-                strides=[1, stage.rate], pad_type="custom",
-                pad=[0, 0, stage.rate // 2, stage.rate // 2],
-            )
+            if phase_upsampling and stage.index < 2:
+                hidden = phase_upsample(hidden, weights, values(tensors, prefix + ".up.bias"),
+                                        stage.rate)
+            else:
+                hidden = mb.conv_transpose(
+                    x=hidden, weight=weights, bias=values(tensors, prefix + ".up.bias"),
+                    strides=[1, stage.rate], pad_type="custom",
+                    pad=[0, 0, stage.rate // 2, stage.rate // 2],
+                )
         hidden = run_resblocks(hidden, prefix)
         if stage.index == 3:
             hidden = convolution(snake(hidden, "codec.dec.out_snake"), "codec.dec.conv_out")
@@ -197,6 +221,8 @@ def export(source, destination, fused="full", tail_tile=512):
         "stages": [asdict(stage) for stage in stages],
         "short_input": "cpu",
     }
+    if fused == "full":
+        manifest["upsampling"] = "phase"
     if destination.exists():
         existing = json.loads((destination / "manifest.json").read_text())
         if existing == manifest and all((destination / f"{stage.name}.mlmodelc").is_dir()
@@ -210,7 +236,8 @@ def export(source, destination, fused="full", tail_tile=512):
         output.mkdir()
         for stage in stages:
             fuse_tail = fused if (fused and stage.index == 2) else False
-            model = ct.convert(stage_program(tensors, stage, fuse_tail=fuse_tail), source="milinternal",
+            model = ct.convert(stage_program(tensors, stage, fuse_tail=fuse_tail,
+                                            phase_upsampling=fused == "full"), source="milinternal",
                                convert_to="mlprogram", minimum_deployment_target=ct.target.iOS18,
                                compute_precision=ct.precision.FLOAT16, skip_model_load=True)
             package = Path(temporary) / f"{stage.name}.mlpackage"

@@ -89,7 +89,28 @@ void Codec::count_decoded(size_t block, int64_t rows, int64_t channels) const {
     if (block == 3) count_macs((double) rows * channels * conv("codec.dec.conv_out").k);
 }
 
-std::vector<float> Codec::decode_tail(float * x, int64_t rows, const Sink & sink) const {
+struct Codec::DecoderWindow {
+    DecoderWindow * upstream;
+    size_t block;
+    Ane::DecoderTile tile;
+    int64_t rows, channels_in, channels_out, rate;
+    const float * input;
+    float * output;
+    int64_t written = 0;
+
+    void produce(Ane & ane, int64_t needed) {
+        while (written * rate < needed) {
+            const auto start = tile.start(written, rows);
+            const auto end = tile.end(start, rows);
+            if (upstream) upstream->produce(ane, start + tile.size);
+            ane.decode_tile(block, input + start * channels_in, written - start, end - written,
+                            output + written * rate * channels_out);
+            written = end;
+        }
+    }
+};
+
+std::vector<float> Codec::decode_tail(float * x, int64_t rows, const Sink & sink, DecoderWindow * upstream) const {
     const Conv & up = conv("codec.dec.blk.2.up");
     const int64_t rate = rates_[2], final_rate = rates_[3];
     const int tail_mode = ane_->decoder_tail_mode();
@@ -112,6 +133,7 @@ std::vector<float> Codec::decode_tail(float * x, int64_t rows, const Sink & sink
         for (int64_t written = 0; written < rows;) {
             const auto start = mid.start(written, rows);
             const auto end = mid.end(start, rows);
+            if (upstream) upstream->produce(*ane_, start + mid.size);
             float * output = samples.data() + (sink ? 0 : written * out_rate);
             ane_->decode_tile(2, x + start * up.in, written - start, end - written, output);
             if (sink) sink(output, (end - written) * out_rate);
@@ -251,12 +273,26 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     int64_t c = conv_in.out;
     report("codec_conv_in", x, c);
 
+    const bool stream_tiles = sink && windowed && tail_mode == 2 &&
+                              t >= ane_->decoder_tile(0).size && t * rates_[0] >= ane_->decoder_tile(1).size;
+    DecoderWindow windows[2];
+    DecoderWindow * upstream = nullptr;
     for (size_t b = 0; b < rates_.size(); b++) {
         const std::string blk = "codec.dec.blk." + std::to_string(b);
         const Conv & up = conv(blk + ".up");
         if (up.in != c || up.k != 2 * rates_[b]) throw std::runtime_error(blk + ".up does not fit its input or its rate");
-        if (windowed && b == 2) return decode_tail(x, t, sink);
+        if (windowed && b == 2) return decode_tail(x, t, sink, upstream);
         count_macs((double) t * rates_[b] * 2 * c * up.out);
+        if (stream_tiles) {
+            float * output = buffers[b + 1].get();
+            windows[b] = {upstream, b, ane_->decoder_tile(b), t, c, up.out, rates_[b], x, output};
+            upstream = &windows[b];
+            x = output;
+            t *= rates_[b];
+            c = up.out;
+            count_decoded(b, t, c);
+            continue;
+        }
         const bool accelerate = ane_ && !stage;
         bool decoded = accelerate && b < 2 &&
                        ane_->decode_stage(b, x, t, c, up.out, rates_[b], a);

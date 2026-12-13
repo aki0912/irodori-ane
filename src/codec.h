@@ -43,7 +43,8 @@ private:
     const Conv & conv(const std::string & name) const;
     Snake snake(const std::string & name) const;
     void count_decoded(size_t block, int64_t rows, int64_t channels) const;
-    std::vector<float> decode_tail(float * x, int64_t rows, const Sink & sink) const;
+    struct DecoderWindow;
+    std::vector<float> decode_tail(float * x, int64_t rows, const Sink & sink, DecoderWindow * upstream) const;
 
     Ane * ane_;
     const Gguf & m_;

@@ -193,17 +193,24 @@ int main(int argc, char ** argv) {
         const auto bundle = std::filesystem::path(argv[2]).parent_path() / "codec.ane";
         if (std::filesystem::exists(bundle)) {
             Codec cpu(model, kernels), hybrid(model, kernels, &ane);
-            for (int frames : {1, 6, 7, 13, 26, 33}) {
+            for (int frames : {1, 6, 7, 13, 23, 24, 25, 26, 33, 101}) {
                 std::vector<float> latent(frames * cpu.latent_dim());
                 for (float & x : latent) x = normal(rng);
                 const auto before = ane.predictions();
                 const auto whole = hybrid.decode(latent);
                 compare("decoder", whole, cpu.decode(latent));
+                const auto before_stream = ane.predictions();
                 std::vector<float> streamed;
                 const auto result = hybrid.decode(latent, nullptr, [&](const float * data, int64_t n) {
                     if (n <= 0) throw std::runtime_error("empty decoder block");
+                    if (streamed.empty() && frames == 101 && ane.decoder_tail_mode() == 2 &&
+                        ane.decoder_tile(0).size == 24 && ane.decoder_tile(1).size == 288 &&
+                        ane.predictions() - before_stream != 4)
+                        throw std::runtime_error("expected two first-stage tiles, one second-stage tile and one PCM tile");
                     streamed.insert(streamed.end(), data, data + n);
                 });
+                if (ane.predictions() - before_stream != before_stream - before)
+                    throw std::runtime_error("streaming changed the decoder prediction count");
                 if (!result.empty() || streamed != whole)
                     throw std::runtime_error("streamed decoder output differs from whole output");
                 if ((ane.predictions() > before) != (frames > 1))

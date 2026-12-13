@@ -9,7 +9,19 @@ Apple Silicon の Mac と iPhone で Irodori-TTS の日本語音声を合成し�
 | `irodori-tts-v5-mf` | 4 | 可 | 可 | 不可 |
 | `irodori-tts-v5` | 40 | 可 | 可 | 可 |
 
-## 精度と速度
+## 共通復号器の更新
+
+v5-mf と v5 は同じ `codec.ane` を使います。新しい実行ファイルは、従来の v4 復号器でもストリーミング時に最初の PCM に必要な範囲から復号します。全体のサンプリングが終わってから復号を始める点は共通です。既定は v5-mf が4ステップ、v5 が40ステップです。
+
+復号器の最初の2段も高速化するには、既存の `models/codec.ane` を別の場所に退避して、次のコマンドで一度だけ変換し直します。
+
+```sh
+.venv/bin/python tools/export_codec.py models/mf.gguf
+```
+
+`models/v5.gguf` からも変換できます。12倍と10倍の転置畳み込みを FP16 の畳み込みと並べ替えに置き換え、`manifest.json` に `"upsampling": "phase"` を記録します。既存の v4 の `mf.ane` と `v5.ane` はそのまま使えます。配布済みの `coreml-v4` にこの変換は含まれません。
+
+## 初期の v4 の精度と速度
 
 **RTFx は、1秒間に生成できる音声の秒数です。** iPhone Duo で3.64秒の音声を生成したとき、v4 変換モデルの v5-mf は実時間の約20倍、v5 は約6倍の速度でした。
 
@@ -135,6 +147,7 @@ func streamSpeech(_ text: String, engine: IrodoriEngine,
 
 ```sh
 ctest --test-dir build --output-on-failure
+.venv/bin/python tests/export_codec.py
 build/ane-check models/mf.gguf models/mf.ane
 build/ane-check models/v5.gguf models/v5.ane
 .venv/bin/python tests/smoke.py
@@ -142,7 +155,7 @@ build/ane-check models/v5.gguf models/v5.ane
 swift test -c release -j 2
 ```
 
-`ane-check` は v4 では37フレームの入力で12層の DiT 出力を CPU 側の計算と照合し、文章を切り替えたときの条件の更新と、条件が形状の上限を超えた場合の CPU 計算も確認します。従来の変換モデルでは層ごとの射影や FFN を確認します。`codec.ane` があれば、1、6、7、13、26、33フレームの入力について CPU 復号と比較し、分割出力と一括出力の一致も確認します。`smoke.py` は v5 の声の説明文、声の登録、v5-mf のタグと指示、エラー後の worker の応答を確認します。
+`ane-check` は v4 では37フレームの入力で12層の DiT 出力を CPU 側の計算と照合し、文章を切り替えたときの条件の更新と、条件が形状の上限を超えた場合の CPU 計算も確認します。従来の変換モデルでは層ごとの射影や FFN を確認します。`codec.ane` があれば、24フレームの境界前後を含む1〜101フレームの入力で CPU 復号と比較し、分割出力と一括出力の一致や最初の PCM を返すまでの推論回数も確認します。`smoke.py` は v5 の声の説明文、声の登録、v5-mf のタグと指示、エラー後の worker の応答を確認します。
 
 ## 配布用ファイルを作る
 
