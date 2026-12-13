@@ -125,7 +125,7 @@ v5 は同じ時間で合成できる音声の長さが約 1.97 倍になりま�
 
 現行版の計測には下の設定で `-DIRODORI_REFERENCE=OFF` を使います。初版の記録を再現する `compare` モードは旧形式の DiT 変換モデルを使う過去の比較用です。Git 履歴に `98eb3e7` が必要で、ビルド時にこのコミットからソースを取り出します。v4 変換モデルと初版の組み合わせでは使えません。
 
-[モデルの準備](../README.md) を済ませます。開発者モードを有効にしたペアリング済みの実機を使います。`DEVICE` には `xcrun devicectl list devices` の実機識別子を設定します。`PROFILE` は端末と `org.irodori.ane.bench` が対象の開発用プロファイル、`IDENTITY` は対応する Apple Development 署名 ID です。署名スクリプトにはこの2つの環境変数を渡します。
+[モデルの準備](development.md#新しい環境で準備する) を済ませます。開発者モードを有効にしたペアリング済みの実機を使います。`DEVICE` には `xcrun devicectl list devices` の実機識別子を設定します。`PROFILE` は端末と `org.irodori.ane.bench` が対象の開発用プロファイル、`IDENTITY` は対応する Apple Development 署名 ID です。署名スクリプトにはこの2つの環境変数を渡します。
 
 ```sh
 cmake -S . -B build-ios -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \

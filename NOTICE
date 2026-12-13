@@ -1,6 +1,36 @@
-irodori-ane includes the runtime, CLI, and kernel checks from irodori-cpu
-https://github.com/nyosegawa/irodori-cpu/tree/77d1ee09444ff7900011f0d9044e9a7ae2ef1104
-Copyright 2026 Sakasegawa. Licensed under Apache-2.0 (see LICENSE).
+irodori-ane
 
-This port adds Core ML projections, Apple Accelerate kernels, macOS and
-iOS builds, a model exporter and device checks. Model weights are separate.
+This project includes the runtime, CLI, and kernel checks from irodori-cpu.
+Copyright 2026 Sakasegawa.
+https://github.com/nyosegawa/irodori-cpu/tree/77d1ee09444ff7900011f0d9044e9a7ae2ef1104
+The source code is distributed under the Apache License, Version 2.0.
+See LICENSE for the complete terms and upstream copyright notice.
+
+This project modifies that runtime to use Core ML and Apple Accelerate on
+macOS and iOS. Changes include fused DiT and decoder inference, FP16 and
+Q8 kernels, model conversion and setup tools, streaming, Swift bindings,
+and device checks. These changes are distributed under the same license.
+
+Unicode data
+
+src/unicode-data.inc contains normalization tables generated from Python
+3.12's unicodedata, using the Unicode Character Database, version 15.0.0.
+Copyright 2022 Unicode, Inc.
+https://www.unicode.org/Public/15.0.0/ucd/ReadMe.txt
+See licenses/Unicode.txt for the Unicode copyright and permission notice.
+
+Model weights
+
+Model weights have separate licenses from this program, including the
+weights in converted Core ML bundles. Irodori-TTS v5-Small, v5-Small-MF,
+and Semantic-DACVAE-Japanese-32dim are by Aratako.
+Copyright (c) 2026 Aratako. See licenses/Irodori-TTS-MIT.txt.
+
+Semantic-DACVAE-Japanese-32dim derives from Meta's DACVAE model.
+Copyright (c) Meta Platforms, Inc. and affiliates. All Rights Reserved.
+See licenses/DACVAE-Apache-2.0.txt.
+
+The GGUF conversions are published by Sakasegawa. Core ML conversions in
+this project change the numerical precision and computation graphs of
+those weights. See licenses/README.md for the source revisions and the
+upstream model cards, including their voice-use restrictions.

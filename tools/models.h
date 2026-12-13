@@ -23,7 +23,8 @@ const std::vector<CatalogModel> & catalog();
 
 // A model file's path: `argument` itself when it names a .gguf file, or the file of a catalog name NAME[:TYPE],
 // fetched first unless it is in the model folder.
-std::string model_file(const std::string & argument);
+std::string model_file(const std::string & argument, bool require_ane = false);
+std::filesystem::path fetch_file(const std::filesystem::path & path, const CatalogFile & file, const std::string & url);
 
 // Fetches NAME[:TYPE] unless it is in the model folder, and returns its path.
 std::filesystem::path pull(const std::string & name);

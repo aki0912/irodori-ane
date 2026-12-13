@@ -8,7 +8,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
-#include <fstream>
 #include <stdexcept>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -18,6 +17,7 @@
 
 #include "process.h"
 #include "sha256.h"
+#include "setup.h"
 
 namespace fs = std::filesystem;
 
@@ -51,7 +51,9 @@ struct Choice {
 
 Choice choose(const std::string & argument) {
     const size_t colon = argument.find(':');
-    const std::string name = argument.substr(0, colon);
+    std::string name = argument.substr(0, colon);
+    if (name == "mf" || name == "v5-mf") name = "irodori-tts-v5-mf";
+    if (name == "v5") name = "irodori-tts-v5";
     for (const CatalogModel & m : catalog()) {
         if (m.name != name) continue;
         const std::string type = colon == std::string::npos ? m.type : argument.substr(colon + 1);
@@ -124,14 +126,6 @@ std::string megabytes(uint64_t bytes) {
     return std::to_string((bytes + 500000) / 1000000) + " MB";
 }
 
-std::string sha256_of(const fs::path & p) {
-    std::ifstream in(p, std::ios::binary);
-    std::vector<char> buffer(1 << 20);
-    Sha256 hash;
-    while (in.read(buffer.data(), (std::streamsize) buffer.size()) || in.gcount() > 0) hash.update(buffer.data(), (size_t) in.gcount());
-    return hash.hex();
-}
-
 }  // namespace
 
 fs::path model_dir() {
@@ -153,7 +147,11 @@ fs::path model_dir() {
 
 fs::path pull(const std::string & name) {
     const Choice c = choose(name);
-    const fs::path path = path_of(c);
+    const std::string url = "https://huggingface.co/" + c.model->repository + "/resolve/" + c.model->revision + "/" + c.file->file;
+    return fetch_file(path_of(c), *c.file, url);
+}
+
+fs::path fetch_file(const fs::path & path, const CatalogFile & file, const std::string & url) {
     std::error_code e;
     if (fs::is_regular_file(path, e)) return path;
     fs::create_directories(path.parent_path(), e);
@@ -162,19 +160,18 @@ fs::path pull(const std::string & name) {
     // A file is renamed into place only once it is whole and checked.
     if (fs::is_regular_file(path, e)) return path;
 
-    const CatalogFile & file = *c.file;
     const fs::path part = path.string() + ".part";
-    const std::string url = "https://huggingface.co/" + c.model->repository + "/resolve/" + c.model->revision + "/" + file.file;
+    if (fs::is_symlink(part) || (fs::exists(part) && !fs::is_regular_file(part)))
+        throw std::runtime_error("invalid download target " + part.string());
     if (size_or_zero(part) > file.size) fs::remove(part, e);
     const uint64_t offset = size_or_zero(part);
-    std::fprintf(stderr, "fetching %s, %s (%.2f GB), from %s into %s\n", name.c_str(), file.file.c_str(), file.size / 1e9, url.c_str(),
-                 path.parent_path().c_str());
+    std::fprintf(stderr, "fetching %s (%.2f GB) from %s\n", path.filename().c_str(), file.size / 1e9, url.c_str());
     if (offset > 0) std::fprintf(stderr, "resuming at %s of %s\n", megabytes(offset).c_str(), megabytes(file.size).c_str());
     if (offset < file.size) {
         // The system's curl, so that its certificates and proxies apply and this program links no TLS library; it
         // appends to the partial file from where it stops.
         if (!on_path("curl")) throw std::runtime_error("irodori-ane fetches models with curl, which is not on PATH; install curl, or give a model file's path");
-        std::vector<std::string> args = {"curl", "--fail", "--location", "--silent", "--show-error", "--speed-limit", "1024", "--speed-time", "60",
+        std::vector<std::string> args = {"curl", "--disable", "--proto", "=https", "--proto-redir", "=https", "--fail", "--location", "--silent", "--show-error", "--retry", "3", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60",
                                          "--continue-at", std::to_string(offset), "--output", part.string(), url};
         const auto started = std::chrono::steady_clock::now();
         Finished f;
@@ -182,7 +179,7 @@ fs::path pull(const std::string & name) {
         std::atomic<bool> running{true};
         std::thread progress([&] {
             while (running) {
-                std::this_thread::sleep_for(std::chrono::seconds(5));
+                for (int tick = 0; tick < 50 && running; ++tick) std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 if (!running) break;
                 const uint64_t done = size_or_zero(part);
                 const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
@@ -208,13 +205,26 @@ fs::path pull(const std::string & name) {
     }
     fs::rename(part, path, e);
     if (e) throw std::runtime_error("cannot rename " + part.string() + ": " + e.message());
-    std::fprintf(stderr, "fetched %s and checked its SHA-256\n", name.c_str());
+    std::fprintf(stderr, "fetched %s and checked its SHA-256\n", path.filename().c_str());
     return path;
 }
 
-std::string model_file(const std::string & argument) {
+std::string model_file(const std::string & argument, bool require_ane) {
     if (argument.size() > 5 && argument.compare(argument.size() - 5, 5, ".gguf") == 0) return argument;
-    const fs::path path = path_of(choose(argument));
+    const auto c = choose(argument);
+    if (c.file->type == "q8_0") {
+        const std::string key = c.model->name == "irodori-tts-v5-mf" ? "mf" : "v5";
+        const std::string alias = key == "mf" ? "v5-mf" : "v5";
+        const fs::path installed = setup_dir() / (key + ".gguf");
+        const bool explicit_dir = !environment("IRODORI_MODEL_DIR").empty();
+        if (explicit_dir || (environment("SPEECH_MODEL_DIR").empty() && fs::is_regular_file(installed))) {
+            if (fs::is_regular_file(installed)) return installed.string();
+            throw std::runtime_error("missing model, run irodori-ane setup --model " + alias);
+        }
+        if (require_ane && !fs::is_regular_file(path_of(c)))
+            throw std::runtime_error("missing model, run irodori-ane setup --model " + alias);
+    }
+    const fs::path path = path_of(c);
     std::error_code e;
     return (fs::is_regular_file(path, e) ? path : pull(argument)).string();
 }

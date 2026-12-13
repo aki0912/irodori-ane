@@ -2,25 +2,31 @@
 
 #include <cstdio>
 #include <exception>
+#include <stdexcept>
 #include <string>
 
 #include "models.h"
 #include "serve.h"
-#include <stdexcept>
+#include "setup.h"
 #include "voice.h"
 
 namespace {
 
 const char * kUsage =
     "usage: irodori-ane COMMAND ...\n"
+    "  setup [--model v5-mf|v5 | --all] [--from DIR]   install and test models\n"
+    "  models                              list installed models\n"
+    "  doctor [--model v5-mf|v5 | --all]   verify hashes and synthesize a test phrase\n"
+    "  bench [--model v5-mf|v5 | --all]    measure warm synthesis time\n"
+    "  say [MODEL] [TEXT | --text TEXT | --file FILE] [--model NAME] [-o OUT.wav]\n"
+    "      defaults to v5-mf and reads stdin without TEXT. Omit -o to play audio.\n"
     "  worker MODEL [options]           answers JSON Lines on stdin as speech.cpp's speech worker does\n"
-    "  say MODEL --text TEXT -o OUT.wav speaks a text into a WAVE file\n"
     "  pull NAME[:TYPE]...              fetches models and prints their paths\n"
     "  voice [--lufs X | --keep-loudness] [--model MODEL] REF.wav... OUT.voice.gguf\n"
     "                                   makes a voice file from recordings\n"
     "  say and worker use MODEL.ane beside MODEL.gguf. Override with --ane DIR or use --cpu.\n"
     "  --version\n"
-    "MODEL is a .gguf file or one of irodori-tts-v5-mf and irodori-tts-v5, with :q8_0 (the default) or :f16.\n";
+    "MODEL accepts v5-mf, v5, a .gguf file or the full name (irodori-tts-v5-mf or irodori-tts-v5).\n";
 
 }
 
@@ -32,6 +38,8 @@ int main(int argc, char ** argv) {
             std::printf("irodori-ane %s\n", IRODORI_VERSION);
             return 0;
         }
+        if (command == "setup" || command == "models" || command == "doctor" || command == "bench")
+            return irodori::setup_command(argc, argv);
         if (command == "pull") {
             if (argc < 3) throw std::runtime_error("usage: irodori-ane pull NAME[:TYPE]...");
             for (int i = 2; i < argc; i++) std::printf("%s\n", irodori::pull(argv[i]).c_str());

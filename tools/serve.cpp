@@ -2,7 +2,7 @@
 // The commands worker and say.
 //
 //   irodori-ane worker MODEL [--add-voice NAME=FILE]... [--threads N] [--precision f32|bf16|int8] [request options]
-//   irodori-ane say MODEL --text TEXT -o OUT.wav [--voice FILE|none] [--threads N] [--precision P] [request options]
+//   irodori-ane say [MODEL] [TEXT | --text TEXT | --file FILE] [-o OUT.wav] [--model NAME] [request options]
 //
 // The worker reads JSON Lines on stdin and answers on stdout as speech.cpp's `speech worker` does for synthesis: a
 // `ready` line, then for each {"type":"synthesize","id","text","voice",...options} its `chunk` lines (base64 of 16-bit
@@ -16,18 +16,22 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <random>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 #include "error.h"
 #include "models.h"
 #include "serve.h"
 #include "json.h"
 #include "options.h"
+#include "process.h"
 #include "synthesizer.h"
 #include "wav.h"
 
@@ -55,10 +59,23 @@ struct CommandLine {
 };
 
 CommandLine parse(int argc, char ** argv) {
-    if (argc < 3) throw std::runtime_error("usage: irodori-ane worker|say MODEL [options]");
+    const bool speaking = std::string(argv[1]) == "say";
+    if (!speaking && argc < 3) throw std::runtime_error("usage: irodori-ane worker MODEL [options]");
     CommandLine o;
-    o.model = argv[2];
-    for (int i = 3; i < argc; i++) {
+    o.model = "irodori-tts-v5-mf";
+    bool model_set = false, text_set = false;
+    std::string input_file;
+    auto set_text = [&](const std::string & text) {
+        if (text_set || !input_file.empty()) throw std::runtime_error("choose one text input: positional text, --text, --file or stdin");
+        text_set = true;
+        o.text = text;
+    };
+    int at = 2;
+    if (!speaking) {
+        o.model = argv[at++];
+        model_set = true;
+    }
+    for (int i = at; i < argc; i++) {
         std::string a = argv[i], inline_value;
         bool has_inline = false;
         if (const size_t eq = a.find('='); a.rfind("--", 0) == 0 && eq != std::string::npos) {
@@ -71,7 +88,16 @@ CommandLine parse(int argc, char ** argv) {
             if (i + 1 >= argc) throw std::runtime_error(a + " needs a value");
             return argv[++i];
         };
-        if (a == "--add-voice") {
+        if (a == "--model" && speaking) {
+            if (model_set) throw std::runtime_error("give the model once");
+            o.model = value();
+            if (o.model.empty()) throw std::runtime_error("--model needs a model name or GGUF file");
+            model_set = true;
+        } else if (a == "--file" && speaking) {
+            if (text_set || !input_file.empty()) throw std::runtime_error("choose one text input: positional text, --text, --file or stdin");
+            input_file = value();
+            if (input_file.empty()) throw std::runtime_error("--file needs a filename");
+        } else if (a == "--add-voice") {
             const std::string v = value();
             const size_t eq = v.find('=');
             if (eq == std::string::npos || eq == 0) throw std::runtime_error("--add-voice takes NAME=FILE");
@@ -85,20 +111,55 @@ CommandLine parse(int argc, char ** argv) {
         } else if (a == "--precision") {
             o.precision = parse_precision(value());
         } else if (a == "--text") {
-            o.text = value();
-        } else if (a == "-o") {
+            set_text(value());
+        } else if (a == "-o" || (a == "--output" && speaking)) {
             o.out = value();
+            if (o.out.empty()) throw std::runtime_error("output filename is empty");
         } else if (a == "--voice" && std::string(argv[1]) == "say") {
             o.voice = value();
+        } else if (a == "--" && speaking) {
+            if (i + 2 != argc) throw std::runtime_error("give one quoted text after --");
+            set_text(argv[++i]);
         } else if (a.rfind("--", 0) == 0) {
             std::string name = a.substr(2);
             std::replace(name.begin(), name.end(), '-', '_');
             // A boolean flag alone means true; whether it is a boolean is known once the model is read.
             const bool next_is_value = has_inline || (i + 1 < argc && std::strncmp(argv[i + 1], "--", 2) != 0);
             o.flags.push_back({name, next_is_value ? value() : ""});
+        } else if (speaking && !a.empty() && a[0] != '-') {
+            const bool named_model = a == "v5" || a == "v5-mf" || a == "mf" ||
+                a.rfind("irodori-tts-v5", 0) == 0 ||
+                (a.size() >= 5 && a.compare(a.size() - 5, 5, ".gguf") == 0);
+            if (i == 2 && named_model && !model_set) {
+                o.model = a;
+                model_set = true;
+            } else set_text(a);
         } else {
             throw std::runtime_error("unknown argument " + a);
         }
+    }
+    if (speaking) {
+        constexpr size_t max_text_bytes = 1024 * 1024;
+        auto read_text = [&](std::istream & stream) {
+            char buffer[4096];
+            while (stream.read(buffer, sizeof buffer) || stream.gcount()) {
+                o.text.append(buffer, (size_t) stream.gcount());
+                if (o.text.size() > max_text_bytes) throw std::runtime_error("text exceeds 1 MiB");
+            }
+            if (stream.bad()) throw std::runtime_error("could not read text input");
+        };
+        if (!input_file.empty() && input_file != "-") {
+            std::ifstream input(input_file, std::ios::binary);
+            if (!input) throw std::runtime_error("cannot read text file " + input_file);
+            read_text(input);
+        } else if (input_file == "-" || !text_set) {
+            if (isatty(STDIN_FILENO)) throw std::runtime_error("give text, --text TEXT, --file FILE, or pipe text on stdin");
+            read_text(std::cin);
+        }
+        if (o.text.size() >= 3 && o.text.compare(0, 3, "\xef\xbb\xbf") == 0) o.text.erase(0, 3);
+        if (o.text.size() > max_text_bytes) throw std::runtime_error("text exceeds 1 MiB");
+        if (o.text.find_first_not_of(" \t\r\n") == std::string::npos) throw std::runtime_error("text is empty");
+        if (o.out.empty() && !on_path("afplay")) throw std::runtime_error("afplay is unavailable; save a WAV with -o FILE.wav");
     }
     return o;
 }
@@ -202,12 +263,33 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
     return 0;
 }
 
+struct PlaybackFile {
+    std::filesystem::path directory;
+    PlaybackFile() {
+        std::string pattern = (std::filesystem::temp_directory_path() / "irodori-play-XXXXXX").string();
+        std::vector<char> buffer(pattern.begin(), pattern.end());
+        buffer.push_back('\0');
+        const char * made = mkdtemp(buffer.data());
+        if (!made) throw std::runtime_error("cannot create temporary playback directory");
+        directory = made;
+    }
+    ~PlaybackFile() {
+        std::error_code ignored;
+        std::filesystem::remove_all(directory, ignored);
+    }
+};
+
 int say_command(const CommandLine & o, Synthesizer & synth, const Options & options) {
-    if (o.text.empty() || o.out.empty()) throw std::runtime_error("say needs --text and -o");
     const Voice voice = o.voice.empty() || o.voice == "none" ? Voice{} : synth.load_voice(o.voice);
     const Request r = options.request(o.text, flag_values(o, options), 0);
     const Synthesizer::Result result = synth.synthesize(r, voice);
-    write_wav(o.out, result.samples, synth.sample_rate());
+    if (o.out.empty()) {
+        PlaybackFile temporary;
+        const std::string wav = (temporary.directory / "speech.wav").string();
+        write_wav(wav, result.samples, synth.sample_rate());
+        const auto played = run({"afplay", wav}, false);
+        if (played.code != 0) throw std::runtime_error("afplay failed with exit code " + std::to_string(played.code));
+    } else write_wav(o.out, result.samples, synth.sample_rate());
     const double seconds = (double) result.samples.size() / synth.sample_rate();
     const double total = result.text_seconds + result.sampling_seconds + result.codec_seconds;
     std::fprintf(stderr, "%.2f s of speech, %d frames, %lld tokens: text %.3f s, sampling %.3f s, codec %.3f s, RTFx %.2f\n", seconds, result.frames,
@@ -220,6 +302,12 @@ int say_command(const CommandLine & o, Synthesizer & synth, const Options & opti
 int serve(int argc, char ** argv) {
     const std::string command = argv[1];
     try {
+        if (command == "say" && argc == 3 && (std::string(argv[2]) == "--help" || std::string(argv[2]) == "-h")) {
+            std::puts("usage: irodori-ane say [MODEL] [TEXT | --text TEXT | --file FILE] [--model v5-mf|v5] [-o FILE.wav]\n"
+                      "Without text, reads UTF-8 from stdin. Without -o, plays audio with afplay.\n"
+                      "The default model is v5-mf. --file - also reads stdin. Other synthesis options are unchanged.");
+            return 0;
+        }
         const CommandLine o = parse(argc, argv);
         if (o.threads > 0) set_threads(o.threads);
         const char * why = nullptr;
@@ -227,7 +315,7 @@ int serve(int argc, char ** argv) {
         std::fprintf(stderr, "kernels: %s (%s), %s, %d threads\n", kernels.name, why, precision_name(kernels.precision), threads());
         if (o.cpu && !o.ane.empty()) throw std::runtime_error("--cpu and --ane are mutually exclusive");
         if (!o.cpu && o.precision != Precision::F32) throw std::runtime_error("bf16 and int8 require --cpu");
-        const std::string path = model_file(o.model);
+        const std::string path = model_file(o.model, !o.cpu && o.ane.empty());
         const Gguf model(path);
         std::unique_ptr<Ane> ane;
         if (!o.cpu) {
