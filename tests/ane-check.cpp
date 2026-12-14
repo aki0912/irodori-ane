@@ -11,7 +11,8 @@
 
 using namespace irodori;
 
-static void compare(const char * name, const std::vector<float> & actual, const std::vector<float> & reference) {
+static void compare(const char * name, const std::vector<float> & actual, const std::vector<float> & reference,
+                    double min_snr = 35.0) {
     if (actual.size() != reference.size()) throw std::runtime_error("wrong output size");
     double energy = 0, error = 0;
     for (size_t i = 0; i < actual.size(); i++) {
@@ -20,7 +21,7 @@ static void compare(const char * name, const std::vector<float> & actual, const 
     }
     const double snr = 10 * std::log10(energy / error);
     std::printf("%s %.1f dB\n", name, snr);
-    if (!(snr > 35)) throw std::runtime_error("Core ML output differs from the GGUF reference");
+    if (!(snr > min_snr)) throw std::runtime_error("Core ML output differs from the GGUF reference");
 }
 
 int main(int argc, char ** argv) {
@@ -57,7 +58,7 @@ int main(int argc, char ** argv) {
             }
             const auto ref_v = cpu_dit.velocity(x_in, frames, 0.7f, 0.25f, prep, branches);
             const auto ane_v = ane_dit.velocity(x_in, frames, 0.7f, 0.25f, prep, branches);
-            compare("dit.full", ane_v, ref_v);
+            compare("dit.full", ane_v, ref_v, ane.int8_weights() ? 25.0 : 35.0);
             if (ane.predictions() != 1) throw std::runtime_error("unexpected full_dit prediction count");
 
             // Simulate allocator reuse by putting a new sentence in exactly the same K/V buffers.

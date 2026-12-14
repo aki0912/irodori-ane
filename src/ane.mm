@@ -77,6 +77,7 @@ struct Ane::Impl {
     bool is_fused = false;
     bool is_multi = false;
     bool is_full = false;
+    bool is_int8_weights = false;
     uint64_t predictions = 0;
     NSURL * root_url = nil;
     MLModelConfiguration * config;
@@ -266,6 +267,7 @@ struct Ane::Impl {
         is_full = ver == 4;
         is_fused = ver == 2 || ver == 3;
         is_multi = ver == 3;
+        is_int8_weights = [m[@"weight_precision"] isEqual:@"int8"];
         NSString * expectedSha = m[@"sha256"];
         auto shaFuture = std::async(std::launch::async, [&] { return model.sha256(); });
         tile = [m[@"tile"] intValue];
@@ -487,6 +489,7 @@ std::string Ane::plan() const {
 
 bool Ane::fused() const { return impl_->is_fused; }
 bool Ane::full_dit() const { return impl_->is_full; }
+bool Ane::int8_weights() const { return impl_->is_int8_weights; }
 
 bool Ane::full_step(const float * x_in, int64_t frames, int64_t latent_dim, int64_t nb, uint64_t generation,
                     const std::vector<std::vector<std::vector<FullCond>>> & conds,

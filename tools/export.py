@@ -38,6 +38,14 @@ def vector_fp16(tensors, name, size):
     return values.astype(np.float16)
 
 
+def quantize_conv_weight(w):
+    # Per-channel symmetric INT8 weight with FP16 activations (W8A16) for ANE.
+    w_f32 = w.astype(np.float32)
+    scale = np.maximum(np.max(np.abs(w_f32), axis=(1, 2, 3), keepdims=True) / 127.0, 1e-7).astype(np.float16)
+    quantized = np.clip(np.rint(w_f32 / scale), -127, 127).astype(np.int8)
+    return mb.constexpr_blockwise_shift_scale(data=quantized, scale=scale)
+
+
 def rms_norm_mil(x, eps, axis=1, dynamic=True):
     if dynamic:
         # Dynamic max-abs scaling keeps xs in [-1, 1] so xs^2 never overflows or underflows FP16
@@ -127,7 +135,7 @@ def fused_program(tensors, block, dim, tile, eps, num_layers, latent_dim):
         return tail
 
 
-def full_dit_program(tensors, layers, dim, heads, latent_dim, eps, B, S, C):
+def full_dit_program(tensors, layers, dim, heads, latent_dim, eps, B, S, C, quantize_weights=True):
     head_dim = dim // heads
     half_heads = heads // 2
     in_w = weight(tensors, "dit.in_proj.weight", (dim, latent_dim))
@@ -148,6 +156,9 @@ def full_dit_program(tensors, layers, dim, heads, latent_dim, eps, B, S, C):
         qn = vector_fp16(tensors, p + "q_norm", dim).reshape(1, heads, head_dim, 1)
         kn = vector_fp16(tensors, p + "k_norm", dim).reshape(1, heads, head_dim, 1)
         ws.append((qkvg, ao, fg, fu, fd, qn, kn))
+
+    def conv_w(w):
+        return quantize_conv_weight(w) if quantize_weights else w
 
     def rms_c(x, axis):
         return rms_norm_mil(x, eps, axis=axis, dynamic=(axis != 2))
@@ -187,7 +198,7 @@ def full_dit_program(tensors, layers, dim, heads, latent_dim, eps, B, S, C):
 
             a_scl, a_shf, a_gt, f_scl, f_shf, f_gt = gm(0), gm(1), gm(2), gm(3), gm(4), gm(5)
             h = mb.add(x=mb.mul(x=rms_c(cur, axis=1), y=a_scl), y=a_shf)
-            qkvg = mb.conv(x=h, weight=qkvg_w)
+            qkvg = mb.conv(x=h, weight=conv_w(qkvg_w))
             q = mb.slice_by_size(x=qkvg, begin=[0, 0, 0, 0], size=[1, dim, 1, B * S])
             k = mb.slice_by_size(x=qkvg, begin=[0, dim, 0, 0], size=[1, dim, 1, B * S])
             v = mb.slice_by_size(x=qkvg, begin=[0, 2 * dim, 0, 0], size=[1, dim, 1, B * S])
@@ -201,19 +212,22 @@ def full_dit_program(tensors, layers, dim, heads, latent_dim, eps, B, S, C):
             probs = mb.softmax(x=scores, axis=-1)
             attn = mb.matmul(x=probs, y=mb.concat(values=[vh, vcb], axis=2))
             attn = mb.reshape(x=mb.transpose(x=attn, perm=[1, 3, 0, 2]), shape=[1, dim, 1, B * S])
-            ao = mb.conv(x=mb.mul(x=attn, y=mb.sigmoid(x=g)), weight=ao_w)
+            ao = mb.conv(x=mb.mul(x=attn, y=mb.sigmoid(x=g)), weight=conv_w(ao_w))
             x1 = mb.add(x=cur, y=mb.mul(x=ao, y=a_gt))
             hf = mb.add(x=mb.mul(x=rms_c(x1, axis=1), y=f_scl), y=f_shf)
-            fg_o = mb.conv(x=hf, weight=fg_w)
-            fu_o = mb.conv(x=hf, weight=fu_w)
-            ffn_o = mb.conv(x=mb.mul(x=mb.mul(x=fg_o, y=mb.sigmoid(x=fg_o)), y=fu_o), weight=fd_w)
+            fg_o = mb.conv(x=hf, weight=conv_w(fg_w))
+            fu_o = mb.conv(x=hf, weight=conv_w(fu_w))
+            ffn_o = mb.conv(x=mb.mul(x=mb.mul(x=fg_o, y=mb.sigmoid(x=fg_o)), y=fu_o), weight=conv_w(fd_w))
             cur = mb.add(x=x1, y=mb.mul(x=ffn_o, y=f_gt))
         return mb.conv(x=mb.mul(x=rms_c(cur, axis=1), y=out_n), weight=out_w, bias=out_b, name="v")
 
     return prog
 
 
-def export_full(source, destination):
+def export_full(source, destination, weights="int8"):
+    quantize_weights = weights == "int8"
+    if weights not in ("int8", "fp16"):
+        raise ValueError(f"unsupported weight precision: {weights}")
     reader = gguf.GGUFReader(str(source))
     flow = reader.fields["irodori-tts.flow"].contents()
     if flow not in ("meanflow", "rf_velocity"):
@@ -247,6 +261,8 @@ def export_full(source, destination):
         "default_function": f"b{default_spec[0]}_s{default_spec[1]}_c{default_spec[2]}",
         "buckets": [{"b": b, "s": s, "c": c, "name": f"b{b}_s{s}_c{c}"} for b, s, c in specs],
     }
+    if quantize_weights:
+        manifest["weight_precision"] = "int8"
     if destination.exists():
         existing = json.loads((destination / "manifest.json").read_text())
         if existing == manifest and (destination / "dit.mlmodelc").is_dir():
@@ -261,7 +277,8 @@ def export_full(source, destination):
         sub_pkgs = []
         for b, s, c in specs:
             fname = f"b{b}_s{s}_c{c}"
-            prog = full_dit_program(tensors, layers, dim, heads, latent_dim, eps, b, s, c)
+            prog = full_dit_program(tensors, layers, dim, heads, latent_dim, eps, b, s, c,
+                                    quantize_weights=quantize_weights)
             m = ct.convert(
                 prog, source="milinternal", convert_to="mlprogram",
                 minimum_deployment_target=ct.target.iOS18,
@@ -418,13 +435,15 @@ def main():
     parser = argparse.ArgumentParser(description="Export Irodori DiT for Core ML (12-layer Multifunction ANE by default).")
     parser.add_argument("model", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--weights", choices=("int8", "fp16"), default="int8",
+                        help="weight precision for 12-layer Full-DiT export (default: int8 per-channel W8A16)")
     parser.add_argument("--tile", type=int, help="legacy fixed tile width (exports v1 per-layer projections)")
     parser.add_argument("--fused", action="store_true", help="export fused bridge graphs (v2)")
     parser.add_argument("--tiles", type=str, help="comma-separated tile widths for bridge Multifunction bundle (v3)")
     arguments = parser.parse_args()
     out = arguments.output or arguments.model.with_suffix(".ane")
     if arguments.tile is None and not arguments.fused and not arguments.tiles:
-        export_full(arguments.model, out)
+        export_full(arguments.model, out, weights=arguments.weights)
         return
     tiles = [int(x) for x in arguments.tiles.split(",")] if arguments.tiles else None
     export(arguments.model, out, arguments.tile, fused=arguments.fused, tiles=tiles)

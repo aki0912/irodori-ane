@@ -23,6 +23,7 @@ public:
     std::vector<float> ffn(int block, const std::vector<float> & x);
     bool fused() const;
     bool full_dit() const;
+    bool int8_weights() const;
     struct FullCond {
         const float * k;  // [tokens, dim] for one block
         const float * v;  // [tokens, dim] for one block
