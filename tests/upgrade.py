@@ -1,4 +1,4 @@
-"""Exercise a published v4 codec upgrade offline using the release archives."""
+"""Exercise a published bundle upgrade offline using the release archives."""
 import argparse
 import json
 import os
@@ -10,7 +10,7 @@ import tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("binary", type=Path)
-parser.add_argument("old_codec", type=Path)
+parser.add_argument("old_codec", type=Path, help="Previous official codec.ane directory or .zip")
 parser.add_argument("archives", type=Path)
 parser.add_argument("gguf", type=Path)
 args = parser.parse_args()
@@ -25,30 +25,34 @@ def setup(source, error=None):
     else:
         assert not run.returncode and "OK" in run.stdout, run
     assert not list(root.glob(".setup-*"))
+    return run
 
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp).resolve()
     codec = root / "codec.ane"
-    backup = root / "codec-before-0.3.0.ane"
+    mf = root / "mf.ane"
     shutil.copyfile(args.gguf, root / "mf.gguf")
     setup(args.archives)
-    assert not backup.exists()
-    assert json.loads((codec / "manifest.json").read_text())["upsampling"] == "phase"
+    c_manifest = json.loads((codec / "manifest.json").read_text())
+    m_manifest = json.loads((mf / "manifest.json").read_text())
+    assert c_manifest["upsampling"] == "phase"
+    assert c_manifest["weight_precision"] == "int8"
+    assert m_manifest["weight_precision"] == "int8"
     codec.rename(root / "fresh")
-    subprocess.run(["ditto", "-x", "-k", args.old_codec, root], check=True)
+    if args.old_codec.is_dir():
+        shutil.copytree(args.old_codec, codec)
+    else:
+        subprocess.run(["ditto", "-x", "-k", args.old_codec, root], check=True)
     previous = codec.stat().st_ino
     (root / "codec.ane.zip").write_bytes(b"bad archive")
     setup(root, "invalid archive")
-    assert codec.stat().st_ino == previous and not backup.exists()
-    backup.mkdir()
-    setup(args.archives, "cannot reserve codec backup")
-    assert codec.stat().st_ino == previous and not list(backup.iterdir())
-    backup.rmdir()
-    setup(args.archives)
-    assert backup.stat().st_ino == previous
+    assert codec.stat().st_ino == previous
+    run = setup(args.archives)
+    assert "Upgraded codec.ane" in run.stdout, run.stdout
     assert (codec / "manifest.json").read_bytes() == (root / "fresh/manifest.json").read_bytes()
     upgraded = codec.stat().st_ino
+    assert upgraded != previous
     setup(root)
-    assert codec.stat().st_ino == upgraded and backup.stat().st_ino == previous
-    print("OK fresh install, invalid archive, backup collision, upgrade and repeat setup")
+    assert codec.stat().st_ino == upgraded
+    print("OK fresh install, invalid archive, in-place upgrade and repeat setup")

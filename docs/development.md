@@ -9,17 +9,19 @@ Apple Silicon の Mac と iPhone で Irodori-TTS の日本語音声を合成し�
 | `irodori-tts-v5-mf` | 4 | 可 | 可 | 不可 |
 | `irodori-tts-v5` | 40 | 可 | 可 | 可 |
 
-## 共通復号器の更新
+## Core ML モデルの量子化と共通復号器（0.4.0 / coreml-v4.2）
 
-v5-mf と v5 は同じ `codec.ane` を使います。0.3.0 以降は、従来の v4 復号器でもストリーミング時に最初の PCM に必要な範囲から復号します。全体のサンプリングが終わってから復号を始める点は共通です。既定は v5-mf が4ステップ、v5 が40ステップです。
+v5-mf と v5 は同じ `codec.ane` を使います。0.4.0（`coreml-v4.2`）では、12層 DiT（`mf.ane` / `v5.ane`）と共通復号器（`codec.ane`）の両方で、既定の重み形式を **W8A16（チャネル単位の対称 INT8 重み + FP16 活性化）** に切り替えました。さらに `v5.ane` には参照音声・話し方指定時の短文向けバッチ形状（`B=3` / `B=4`、`S=64`）を追加しています。
 
-0.3.0 で導入した共通復号器 v4.1 は、0.3.1 でもそのまま使えます。従来の v4 復号器を手元で v4.1 に更新する場合は、`models/codec.ane` を別の場所に退避して、次のコマンドで変換し直します。
+手元のモデルを変換し直す場合は、古い `.ane` フォルダを別の場所に退避してから変換スクリプトを実行します。FP16 版が必要な場合は `--weights fp16` を指定できます。
 
 ```sh
+.venv/bin/python tools/export.py models/mf.gguf
+.venv/bin/python tools/export.py models/v5.gguf
 .venv/bin/python tools/export_codec.py models/mf.gguf
 ```
 
-`models/v5.gguf` からも変換できます。12倍と10倍の転置畳み込みを FP16 の畳み込みと並べ替えに置き換え、`manifest.json` に `"upsampling": "phase"` を記録します。既存の v4 の `mf.ane` と `v5.ane` はそのまま使えます。Homebrew 版では 0.3.0 以降の `setup` が `coreml-v4.1` の復号器を取得します。
+`export_codec.py` は `models/v5.gguf` からも変換できます。12倍と10倍の転置畳み込みを FP16 の畳み込みと並べ替えに置き換え（`"upsampling": "phase"`）、通常畳み込み26層の重みを INT8 量子化して `manifest.json` に `"weight_precision": "int8"` を記録します（`conv_out` と転置畳み込み2層は FP16 のまま）。従来の FP16 版 `.ane` バンドルも引き続き読み込めます。Homebrew 版では 0.4.0 の `setup` が `coreml-v4.2` を取得し、0.2.0 / 0.3.0 の既知バンドルを自動で置き換えます。
 
 ## 初期の v4 の精度と速度
 
@@ -70,7 +72,7 @@ EOF
 
 ## 新しい環境で準備する
 
-macOS 15 以降、Apple Silicon、Xcode、CMake 3.24 以降、uv を使います。次の手順では `SPEECH_MODEL_DIR` と `IRODORI_MODEL_DIR` を未設定にし、Q8_0 の GGUF と変換結果を `models` に置きます。共通の復号器を含めた2モデルの合計は約 4.5 GB です。変換中は別途作業領域が必要です。
+macOS 15 以降、Apple Silicon、Xcode、CMake 3.24 以降、uv を使います。次の手順では `SPEECH_MODEL_DIR` と `IRODORI_MODEL_DIR` を未設定にし、Q8_0 の GGUF と変換結果を `models` に置きます。共通の復号器を含めた2モデルの合計は約 3.83 GB です。変換中は別途作業領域が必要です。
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
@@ -89,9 +91,9 @@ Homebrew 版の `setup` でモデルを導入済みの場合、モデル名を�
 
 旧形式から v4 に更新するときは、実行ファイルを更新し、`models` 内の `mf.ane`、`v5.ane`、`codec.ane` を別の場所に退避してから、上の変換コマンド3つを再実行してください。変換ツールは異なる形式のフォルダを上書きしません。既存の GGUF はそのまま使えます。従来の v1〜v3 DiT と v2〜v3 復号器も読み込めますが、上表の速度は v4 の結果です。
 
-生成される `models/codec.ane`（約105 MiB）は両モデルで共通です。入力には `models/v5.gguf` も使えます。`mf.ane`、`v5.ane` と同じ階層に置くと CLI、worker、Swift で自動的に使われます。すでに起動している worker は再起動してください。`codec.ane` がなければ復号は CPU で動きます。復号器のチェックサムや入出力の形状が合わない場合は読み込み時にエラーになります。
+生成される `models/codec.ane`（約 53 MiB）は両モデルで共通、`models/mf.ane` は約 258 MiB、`models/v5.ane` は約 261 MiB です（いずれも既定の W8A16）。`codec.ane` の入力には `models/v5.gguf` も使えます。`mf.ane`、`v5.ane` と同じ階層に置くと CLI、worker、Swift で自動的に使われます。すでに起動している worker は再起動してください。`codec.ane` がなければ復号は CPU で動きます。復号器のチェックサムや入出力の形状が合わない場合は読み込み時にエラーになります。
 
-v4 の DiT がまとめて処理できる入力は最大512フレーム、条件は最大256トークンです。用意された形状に収まらない場合は CPU 側の DiT 計算に戻るため、長い音声や参照音声などの条件によって速度が変わります。
+v4 の DiT がまとめて処理できる入力は最大512フレーム、条件は最大256トークンです。用意された形状に収まらない場合は CPU 側の DiT 計算に戻るため、長い音声や参照音声などの条件によって速度が変わります。FP16 重みで比較したい場合は `tools/export.py --weights fp16` または `tools/export_codec.py --weights fp16` を指定します。
 
 - 独自の配置では、モデル名の代わりに GGUF のパスを指定できます。`--ane DIR` で変換先を選べます。
 - `--cpu` で比較用の Accelerate 版を選べます。Core ML の設定は CPU と Neural Engine の併用です。実際の割り当ては OS が決めます。
@@ -169,14 +171,14 @@ swift test -c release -j 2
 
 ## 配布用ファイルを作る
 
-### CLI だけを更新する場合
+### CLI をパッケージ化する
 
-0.3.1 は 0.3.0 と同じ GGUF、DiT、復号器を使います。モデルの再変換や ZIP の再作成は不要です。`CMakeLists.txt` のプロジェクトバージョンを更新し、Release ビルドと上記のテストを終えてから実行します。
+`CMakeLists.txt` のプロジェクトバージョンを更新し、Release ビルドと上記のテストを終えてから実行します。
 
 ```sh
 build/irodori-ane --version
 tools/package_cli.sh
-(cd build-release && shasum -a 256 -c irodori-ane-0.3.1-macos-arm64.tar.gz.sha256)
+(cd build-release && shasum -a 256 -c irodori-ane-0.4.0-macos-arm64.tar.gz.sha256)
 ```
 
 `tools/package_cli.sh` は、CLI のバージョンをファイル名に使います。実行ファイルとライセンス一式をまとめたアーカイブと SHA-256 を `build-release` に出力します。既定はアドホック署名です。Developer ID で署名する場合は `SIGN_IDENTITY` を指定してください。Apple への公証申請は行いません。
@@ -191,10 +193,10 @@ tools/package_cli.sh
 
 このコマンドは Python 3.11 以降で動きます。`build-release/models` にモデル別の ZIP と `SHA256SUMS` を作成します。ZIP と中身のハッシュが `tools/bundles.inc` と異なる場合は処理を中断します。新しいモデルを配布する場合は、内容を確認してから `--update-pins` でハッシュを更新し、`tools/setup.cpp` の配布先を新しいタグに変更して CLI を再ビルドしてください。公開済みの ZIP を置き換えると、旧版の CLI で検証に失敗します。
 
-0.3.0 と 0.3.1 では `coreml-v4.1` に復号器と `SHA256SUMS` を掲載し、DiT は `coreml-v4` から引き続き配布します。`build-release/models` に v4.1 の `codec.ane.zip` と v4 の `mf.ane.zip` をそろえ、旧版の `codec.ane.zip` を `previous` に保存すると、新規導入、更新と再実行をオフラインで検証できます。
+0.4.0 では `coreml-v4.2` に `mf.ane.zip`、`v5.ane.zip`、`codec.ane.zip` と `SHA256SUMS` を掲載します。旧版の `codec.ane` を含むフォルダ（または ZIP）と新しい `build-release/models-v4.2` を使うと、新規導入、自動更新と再実行をオフラインで検証できます。
 
 ```sh
-.venv/bin/python tests/upgrade.py build/irodori-ane previous/codec.ane.zip build-release/models models/mf.gguf
+.venv/bin/python tests/upgrade.py build/irodori-ane previous/codec.ane.zip build-release/models-v4.2 models/mf.gguf
 ```
 
 ## 出典

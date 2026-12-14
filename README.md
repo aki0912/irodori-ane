@@ -12,7 +12,7 @@ irodori-ane setup
 irodori-ane say "おはようございます。今日はいい天気ですね。"
 ```
 
-初回の `setup` は、標準モデル **v5-mf** と共通の音声復号器をダウンロードします（計約 2.24 GB）。ファイルの SHA-256 を照合し、短い文を試しに合成します。`OK` が出たら、次回からは `say` だけで読み上げられます。初回は Core ML が実行の準備をするため、時間がかかることがあります。
+初回の `setup` は、標準モデル **v5-mf** と共通の音声復号器をダウンロードします（計約 1.93 GB）。ファイルの SHA-256 を照合し、短い文を試しに合成します。`OK` が出たら、次回からは `say` だけで読み上げられます。初回は Core ML が実行の準備をするため、時間がかかることがあります。
 
 ### WAV に保存する
 
@@ -39,7 +39,7 @@ irodori-ane say --model v5 --voice none --voice-caption "落ち着いた低い�
   --instructions "ゆっくり話す" "明日の東京は晴れです。" -o forecast.wav
 ```
 
-最初に両方を入れるには `irodori-ane setup --all` を実行します。必要なディスク容量は合計約 4.5 GB です。ダウンロードと展開には追加の空き容量が必要です。
+最初に両方を入れるには `irodori-ane setup --all` を実行します。必要なディスク容量は合計約 3.83 GB です。ダウンロードと展開には追加の空き容量が必要です。
 
 ### 自分の声を使う
 
@@ -50,9 +50,23 @@ irodori-ane voice reference.wav speaker.voice.gguf
 irodori-ane say --voice speaker.voice.gguf "おかえりなさい。" -o greeting.wav
 ```
 
-## 0.3.1 で短くなった待ち時間
+## 0.4.0 での高速化と軽量化
 
-同じ声と話し方で記事を続けて読むとき、前の文で計算した声や話し方の特徴を次の文にも使います。0.3.0 と 0.3.1 で、同じ声と「ゆっくり話す」を指定して、30 文の物語（約 109 秒分）を合成しました。
+### W8A16 量子化と v5 短文バッチ最適化
+
+0.4.0（Core ML バンドル `coreml-v4.2`）では、12 層 DiT と共通復号器の重みをチャネル単位の INT8 に量子化（W8A16、活性化は FP16）し、`v5.ane` に参照音声・話し方指定時の短文向けバッチ形状（`B=3` / `B=4`）を追加しました。
+
+- **モデルサイズを約半分に削減**: `mf.ane`（513 → **258 MiB**）、`v5.ane`（515 → **261 MiB**）、`codec.ane`（105 → **53 MiB**）。
+- **iPhone Duo での高速化**:
+  - `v5`（40 ステップ、参照音声なし）: 短文 347.8 → **275.3 ms（-20.8%）**、中文 533.3 → **467.6 ms（-12.3%）**、長文 1,043.6 → **941.7 ms（-9.8%）**。
+  - `v5-mf`（4 ステップ、W8A16 DiT + W8A16 復号器）: 3.64 秒の音声を **105.2 ms**（最初の PCM **60.0 ms**、**RTFx 34.6**）、9.24 秒を **240.5 ms**（**RTFx 38.4**）。
+  - `v5` 短文の参照音声指定（3 ブランチ）: 346.9 → **299.9 ms（-13.5%）**。
+
+詳細な比較条件と品質検証は [iPhone での測定結果](docs/device.md) に記録しています。
+
+### 連続読み上げの待ち時間短縮
+
+同じ声と話し方で記事を続けて読むとき、前の文で計算した声や話し方の特徴を次の文にも使います。0.3.0 との比較で、同じ声と「ゆっくり話す」を指定して 30 文の物語（約 109 秒分）を合成した結果です（FP16 モデルでの測定）。
 
 | 端末とモデル | 0.3.0 | 0.3.1 | 合成時間の短縮率 |
 |---|---:|---:|---:|
@@ -88,17 +102,15 @@ irodori-ane say --voice speaker.voice.gguf "おかえりなさい。" -o greetin
 ```sh
 brew update
 brew upgrade aki0912/tap/irodori-ane
-irodori-ane --version
+irodori-ane setup
 ```
 
-**0.3.0 でセットアップ済みなら、0.3.1 でも同じモデルを使えます。** 再ダウンロードは不要です。起動中の `worker` は再起動してください。
-
-0.2.0 から更新する場合は、続けて `irodori-ane setup` を実行し、共通の復号器を更新します。v5 だけを使っている場合は `irodori-ane setup --model v5` を実行してください。追加のダウンロードは約 101 MB です。旧版の復号器はモデル保存先に `codec-before-0.3.0.ane` として残ります。
+0.2.0 / 0.3.0 から更新する場合、`irodori-ane setup` が `mf.ane` と `codec.ane` を新しい W8A16 版（`coreml-v4.2`、約 284 MB）へ自動で置き換えます。v5 も導入している場合は `irodori-ane setup --all`（約 524 MB）、v5 だけを使っている場合は `irodori-ane setup --model v5` を実行してください。既存の GGUF はそのまま使えます。起動中の `worker` は再起動してください。
 
 ## 配布ファイルと開発資料
 
 - [Homebrew tap](https://github.com/aki0912/homebrew-tap) で Mac 向け CLI を配布しています。
-- GitHub Releases で[共通の復号器](https://github.com/aki0912/irodori-ane/releases/tag/coreml-v4.1)と[両モデルの DiT](https://github.com/aki0912/irodori-ane/releases/tag/coreml-v4) を配布しています。`setup` はこれらに加えて、Hugging Face から対応する [v5-mf](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF) または [v5](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF) の Q8_0 GGUF を取得します。
+- GitHub Releases の [coreml-v4.2](https://github.com/aki0912/irodori-ane/releases/tag/coreml-v4.2) で両モデルの DiT と共通の復号器を配布しています。`setup` はこれらに加えて、Hugging Face から対応する [v5-mf](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF) または [v5](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF) の Q8_0 GGUF を取得します。
 - [開発ガイド](docs/development.md) では、ソースからのビルド、モデル変換、Swift での利用方法を説明しています。iOS 18 以降にも対応しています。
 - [iPhone での測定結果](docs/device.md) には、合成速度、精度、測定条件を記録しています。
 
