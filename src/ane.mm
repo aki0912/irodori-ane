@@ -491,6 +491,10 @@ std::string Ane::plan() const {
 
 bool Ane::fused() const { return impl_->is_fused; }
 bool Ane::full_dit() const { return impl_->is_full; }
+int Ane::full_bucket_frames(int branches, int64_t frames, int64_t tokens) const {
+    const int index = impl_->findFullBucket(branches, frames, tokens);
+    return index < 0 ? 0 : impl_->full_buckets[index].S;
+}
 bool Ane::int8_weights() const { return impl_->is_int8_weights; }
 bool Ane::decoder_int8_weights() const { return impl_->is_decoder_int8_weights; }
 

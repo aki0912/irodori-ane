@@ -25,11 +25,14 @@ static void compare(const char * name, const std::vector<float> & actual, const 
 }
 
 int main(int argc, char ** argv) {
-    if (argc != 3) return 2;
+    const bool check_buckets = argc == 4 && std::string(argv[3]) == "--buckets";
+    if (argc != 3 && !check_buckets) return 2;
     try {
         set_threads(2);
         Gguf model(argv[1]);
         Ane ane(model, argv[2]);
+        if (check_buckets && !(ane.full_dit() && ane.int8_weights()))
+            throw std::runtime_error("--buckets requires a W8A16 Full DiT bundle");
         std::puts(ane.plan().c_str());
         const Kernels kernels = select_kernels(Precision::F32);
         const int rows = ane.tile() + 3;
@@ -91,6 +94,41 @@ int main(int argc, char ** argv) {
             const auto fallback = ane_dit.velocity(x_in, frames, 0.7f, 0.25f, large, branches);
             compare("dit.fallback", fallback, cpu_dit.velocity(x_in, frames, 0.7f, 0.25f, large, branches));
             if (ane.predictions() != before) throw std::runtime_error("unexpected fallback prediction");
+
+            if (check_buckets) {
+                // Check routing on both sides of every boundary, including the original widths.
+                const bool mf = cpu_dit.meanflow();
+                if (ane.tile() != (mf ? 128 : 96)) throw std::runtime_error("wrong default DiT width");
+                for (int batch = 1; batch <= (int)branches.size(); ++batch) {
+                    const std::vector<Branch> test_branches(branches.begin(), branches.begin() + batch);
+                    const int long_width = batch == 1 ? 512 : 0;
+                    int previous = 0;
+                    for (int width : {64, 96, 128, 160, 192, 256, 320}) {
+                        if (mf && width == 96) continue;
+                        const int first = previous + 1;
+                        previous = width;
+                        if (ane.full_bucket_frames(batch, first, 64) != width ||
+                            ane.full_bucket_frames(batch, width, 64) != width ||
+                            ane.full_bucket_frames(batch, first, 65) != (first <= 256 ? 256 : long_width))
+                            throw std::runtime_error("wrong DiT bucket at " + std::to_string(first));
+                        if (width == 64 || width == 128 || width == 256) continue;
+                        for (int length : {first, width}) {
+                            std::vector<float> latent((size_t)length * latent_dim);
+                            for (float & value : latent) value = normal(rng);
+                            const auto reference = cpu_dit.velocity(latent, length, 0.7f, 0.25f, next, test_branches);
+                            const auto predictions = ane.predictions();
+                            const auto actual = ane_dit.velocity(latent, length, 0.7f, 0.25f, next, test_branches);
+                            const auto name = "dit.full.b" + std::to_string(batch) + "_s" + std::to_string(width) +
+                                              ".frames" + std::to_string(length);
+                            compare(name.c_str(), actual, reference, dit_gate);
+                            if (ane.predictions() - predictions != 1)
+                                throw std::runtime_error(name + " did not use one full DiT prediction");
+                        }
+                    }
+                    if (ane.full_bucket_frames(batch, 321, 64) != long_width)
+                        throw std::runtime_error("wrong long DiT bucket");
+                }
+            }
         } else if (ane.fused()) {
             const int dim = (int) model.u64("irodori-tts.dit.dim");
             const int latent_dim = (int) model.u64("irodori-tts.latent_dim");

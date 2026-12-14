@@ -224,6 +224,27 @@ def full_dit_program(tensors, layers, dim, heads, latent_dim, eps, B, S, C, quan
     return prog
 
 
+def full_dit_specs(flow, quantize_weights):
+    # W8A16 adds intermediate widths for short conditions. Keep the FP16 layout
+    # and the larger condition capacities compatible with existing exports.
+    if not quantize_weights:
+        widths = (64, 128, 256)
+    elif flow == "meanflow":
+        widths = (64, 128, 160, 192, 256, 320)
+    else:
+        widths = (64, 96, 128, 160, 192, 256, 320)
+    batches = (1,) if flow == "meanflow" else (1, 2)
+    specs = []
+    for width in widths:
+        specs.extend((batch, width, 64) for batch in batches)
+        if width == 64 and flow == "rf_velocity":
+            specs.extend([(3, 64, 64), (4, 64, 64)])
+    specs.extend((batch, 256, 256) for batch in batches)
+    specs.append((1, 512, 256))
+    # Preload the bucket used by the standard 91-frame utterance.
+    return specs, (batches[-1], 96 if 96 in widths else 128, 64)
+
+
 def export_full(source, destination, weights="int8"):
     quantize_weights = weights == "int8"
     if weights not in ("int8", "fp16"):
@@ -238,18 +259,7 @@ def export_full(source, destination, weights="int8"):
     heads = int(reader.fields["irodori-tts.dit.num_heads"].contents())
     eps = float(reader.fields["irodori-tts.norm_eps"].contents())
     latent_dim = int(reader.fields["irodori-tts.latent_dim"].contents())
-    if flow == "meanflow":
-        specs = [(1, 64, 64), (1, 128, 64), (1, 256, 64), (1, 256, 256), (1, 512, 256)]
-        default_spec = (1, 128, 64)
-    else:
-        specs = [
-            (1, 64, 64), (2, 64, 64), (3, 64, 64), (4, 64, 64),
-            (1, 128, 64), (2, 128, 64),
-            (1, 256, 64), (2, 256, 64),
-            (1, 256, 256), (2, 256, 256),
-            (1, 512, 256),
-        ]
-        default_spec = (2, 128, 64)
+    specs, default_spec = full_dit_specs(flow, quantize_weights)
     manifest = {
         "version": 4,
         "sha256": file_hash(source),

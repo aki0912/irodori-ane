@@ -23,6 +23,8 @@ public:
     std::vector<float> ffn(int block, const std::vector<float> & x);
     bool fused() const;
     bool full_dit() const;
+    // Width selected for an exact branch count, or zero if it needs splitting or CPU execution.
+    int full_bucket_frames(int branches, int64_t frames, int64_t tokens) const;
     bool int8_weights() const;
     bool decoder_int8_weights() const;
     struct FullCond {
