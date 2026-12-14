@@ -50,16 +50,28 @@ irodori-ane voice reference.wav speaker.voice.gguf
 irodori-ane say --voice speaker.voice.gguf "おかえりなさい。" -o greeting.wav
 ```
 
-## どれくらい速くなったか（変更前と最新の比較）
+## どれくらい速くなったか（本家 PyTorch・変更前との比較）
 
-iPhone Duo で「おはようございます。今日はいい天気ですね。」（音声 3.64 秒、参照音声なし、seed 42）を合成した実測値です。RTFx は 1 秒間に生成できる音声の秒数を表します。
+同じ標準文「おはようございます。今日はいい天気ですね。」（音声 3.64 秒、参照音声なし、seed 42）を合成した実測値です。RTFx は 1 秒間に生成できる音声の秒数を表します。モデルの読み込みと再生機器の遅延は含みません。
+
+### Mac（Apple M3 Pro）: 本家 Aratako/Irodori-TTS との同条件比較
+
+| モデル | 本家 PyTorch（CPU） | 本家 PyTorch（MPS） | `irodori-ane 0.4.0`（ANE） | 最初の PCM | 本家 MPS 比 | 本家 CPU 比 |
+|---|---:|---:|---:|---:|---:|---:|
+| `v5-mf`（4 ステップ） | 1,681 ms（RTFx 2.2） | 942 ms（RTFx 3.9） | **216 ms（RTFx 16.9）** | **92 ms** | **約 4.4 倍** | **約 7.8 倍** |
+| `v5`（40 ステップ） | 6,418 ms（RTFx 0.6） | 2,952 ms（RTFx 1.2） | **867 ms（RTFx 4.2）** | **745 ms** | **約 3.4 倍** | **約 7.4 倍** |
+
+- 本家は [Aratako/Irodori-TTS](https://github.com/Aratako/Irodori-TTS)（PyTorch 2.10.0、macOS 既定の FP32、各 3〜5 回の中央値）から SilentCipher 透かし処理を除いた純粋な合成時間です（透かし込みの MPS は `v5-mf` 1,009 ms、`v5` 3,016 ms）。
+- 短文・長文や `irodori-ane --cpu` を含む全測定結果は [Mac での測定結果](docs/macos-performance.md) に記録しています。
+
+### iPhone Duo: 変更前（CPU のみ）から最新 0.4.0 への変化
 
 | モデル | 変更前（CPU のみ） | ANE 初版 | 最新 0.4.0 | 最初の PCM（0.4.0） | CPU 比 |
 |---|---:|---:|---:|---:|---:|
 | `v5-mf`（4 ステップ） | 840 ms（RTFx 4.3） | 676 ms | **105 ms（RTFx 34.6）** | **60 ms** | **約 8.0 倍** |
 | `v5`（40 ステップ） | 4,541 ms（RTFx 0.8） | 2,311 ms | **468 ms（RTFx 7.8）**\* | **389 ms** | **約 9.7 倍** |
 
-- 変更前は Accelerate を使う CPU 実行（2 スレッド）、最新 0.4.0 は Core ML（ANE 併用・6 スレッド）で別時期に測定した中央値です。モデルの読み込みと再生機器の遅延は含みません。
+- 変更前は Accelerate を使う CPU 実行（2 スレッド）、最新 0.4.0 は Core ML（ANE 併用・6 スレッド）で別時期に測定した中央値です。
 - \* `v5` の 468 ms は W8A16 の DiT と旧 v4 復号器（FP16）での実測値です。`coreml-v4.2` の W8A16 復号器（v4.1 ベース）ではさらに復号時間が短縮されます。
 - 9.24 秒の長文（`v5-mf`・0.4.0）は **240.5 ms**（最初の PCM **119.4 ms**、**RTFx 38.4**）で生成できます。
 
