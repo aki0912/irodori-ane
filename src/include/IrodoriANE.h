@@ -20,6 +20,13 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property(nonatomic, readonly) NSInteger sampleRate;
 
+/// Loads existing v4 DiT functions on the caller's thread. Safe alongside synthesis.
+/// Checks for cancellation between functions. Already loaded functions remain usable.
+- (BOOL)preloadWithMaxBranches:(NSInteger)maxBranches
+                 shouldCancel:(BOOL (NS_NOESCAPE ^)(void))shouldCancel
+                        error:(NSError **)error
+    NS_SWIFT_NAME(preload(maxBranches:shouldCancel:));
+
 /// Returns mono PCM samples as native float32 values. Calls on one engine serialize.
 - (nullable NSData *)synthesizeText:(NSString *)text
                           voiceURL:(nullable NSURL *)voiceURL

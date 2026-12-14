@@ -109,6 +109,21 @@ struct Engine {
     return _engine->synthesizer.sample_rate();
 }
 
+- (BOOL)preloadWithMaxBranches:(NSInteger)maxBranches
+                 shouldCancel:(BOOL (NS_NOESCAPE ^)(void))shouldCancel
+                        error:(NSError **)error {
+    try {
+        if (maxBranches < 1 || maxBranches > 4) throw std::invalid_argument("expected 1 to 4 branches");
+        _engine->ane.preload_dit(static_cast<int>(maxBranches), [&] { return shouldCancel(); });
+        return YES;
+    } catch (const std::exception & exception) {
+        report_error(error, exception.what());
+    } catch (...) {
+        report_error(error, "Irodori preloading failed");
+    }
+    return NO;
+}
+
 + (BOOL)makeVoiceWithModelURL:(NSURL *)modelURL
                 referenceURL:(NSURL *)referenceURL
               destinationURL:(NSURL *)destinationURL

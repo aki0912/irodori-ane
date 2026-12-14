@@ -33,6 +33,16 @@ final class EngineTests: XCTestCase {
         try XCTSkipUnless(FileManager.default.fileExists(atPath: model.path), "Prepare the MF model first")
         let engine = try IrodoriEngine(modelURL: model, bundleURL: bundle)
         XCTAssertEqual(engine.sampleRate, 48_000)
+        XCTAssertThrowsError(try engine.preload(maxBranches: 0, shouldCancel: { false }))
+        XCTAssertThrowsError(try engine.preload(maxBranches: 5, shouldCancel: { false }))
+        var checkpoints = 0
+        try engine.preload(maxBranches: 1) {
+            checkpoints += 1
+            return true
+        }
+        // Older bundles have no separately loadable DiT functions.
+        let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: bundle.appendingPathComponent("manifest.json"))) as? [String: Any]
+        XCTAssertEqual(checkpoints, manifest?["version"] as? Int == 4 ? 1 : 0)
         XCTAssertThrowsError(try engine.synthesize(text: "", voiceURL: nil, caption: nil, instructions: nil, seed: 42))
         let pcm: Data = try engine.synthesize(text: "おはよう。", voiceURL: nil, caption: nil,
                                               instructions: nil, seed: 42)

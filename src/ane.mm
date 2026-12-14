@@ -5,6 +5,7 @@
 #include "layout.h"
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <future>
 #include <mutex>
 #include <stdexcept>
@@ -96,6 +97,7 @@ struct Ane::Impl {
     struct FullBucket {
         int B = 0, S = 0, C = 0;
         std::string name;
+        std::mutex load_mutex;
         bool loaded = false;
         MLModelConfiguration * cfg = nil;
         Graph graph;
@@ -114,7 +116,7 @@ struct Ane::Impl {
         const float * cached_sin = nullptr;
         std::vector<std::tuple<const float *, const float *, int64_t, float>> cached_conds;
     };
-    std::vector<FullBucket> full_buckets;
+    std::deque<FullBucket> full_buckets;
     int default_full_bucket = -1;
 
     struct Bucket {
@@ -142,6 +144,9 @@ struct Ane::Impl {
     int decoder_tail = 0;  // 0: v2, 1: v3 (res2+3), 2: v4 (full stage2+3)
 
     void loadFullBucket(FullBucket & fb) {
+        // Only initialization can overlap synthesis. Each function publishes its own
+        // buffers once, then only the synthesis thread uses them.
+        std::lock_guard<std::mutex> lock(fb.load_mutex);
         if (fb.loaded) return;
         @autoreleasepool {
             const int head_dim = dim / heads;
@@ -491,6 +496,18 @@ std::string Ane::plan() const {
 
 bool Ane::fused() const { return impl_->is_fused; }
 bool Ane::full_dit() const { return impl_->is_full; }
+void Ane::preload_dit(int max_branches, const std::function<bool()> & should_cancel) {
+    // Load the other branches of the default length first, then common article
+    // lengths, leaving wide conditioning and long-form functions for last.
+    for (int priority = 0; priority < 4; ++priority) {
+        for (auto & fb : impl_->full_buckets) {
+            const int rank = fb.C > 64 ? 3 : fb.S == impl_->tile ? 0 : fb.S > impl_->tile ? 1 : 2;
+            if (rank != priority || fb.B > max_branches) continue;
+            if (should_cancel()) return;
+            impl_->loadFullBucket(fb);
+        }
+    }
+}
 bool Ane::int8_weights() const { return impl_->is_int8_weights; }
 bool Ane::decoder_int8_weights() const { return impl_->is_decoder_int8_weights; }
 

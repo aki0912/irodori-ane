@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <variant>
@@ -23,6 +24,7 @@ public:
     std::vector<float> ffn(int block, const std::vector<float> & x);
     bool fused() const;
     bool full_dit() const;
+    void preload_dit(int max_branches, const std::function<bool()> & should_cancel);
     bool int8_weights() const;
     bool decoder_int8_weights() const;
     struct FullCond {
