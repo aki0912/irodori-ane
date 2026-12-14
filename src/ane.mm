@@ -78,6 +78,7 @@ struct Ane::Impl {
     bool is_multi = false;
     bool is_full = false;
     bool is_int8_weights = false;
+    bool is_decoder_int8_weights = false;
     uint64_t predictions = 0;
     NSURL * root_url = nil;
     MLModelConfiguration * config;
@@ -296,7 +297,7 @@ struct Ane::Impl {
                 full_buckets[i].S = [bd[@"s"] intValue];
                 full_buckets[i].C = [bd[@"c"] intValue];
                 const auto & fb = full_buckets[i];
-                if (fb.B < 1 || fb.B > 2 || fb.S < 1 || fb.S > 512 || fb.C < 1 || fb.C > 256)
+                if (fb.B < 1 || fb.B > 4 || fb.S < 1 || fb.S > 512 || fb.C < 1 || fb.C > 256)
                     throw std::runtime_error("invalid v4 function dimensions");
                 full_buckets[i].name = [bd[@"name"] UTF8String];
                 if ([bd[@"name"] isEqual:defName]) default_full_bucket = (int)i;
@@ -359,6 +360,7 @@ struct Ane::Impl {
             model.ints("irodori-tts.codec.decoder_rates") != std::vector<int64_t>{12, 10, 8, 2})
             throw std::runtime_error("Core ML codec manifest does not match GGUF");
         decoder_tail = [codec[@"version"] isEqual:@4] ? 2 : ([codec[@"version"] isEqual:@3] ? 1 : 0);
+        is_decoder_int8_weights = [codec[@"weight_precision"] isEqual:@"int8"];
         const size_t nstages = decoder_tail > 0 ? 3 : 4;
         if ([codec[@"stages"] count] != nstages)
             throw std::runtime_error("Core ML codec stage count mismatch");
@@ -490,6 +492,7 @@ std::string Ane::plan() const {
 bool Ane::fused() const { return impl_->is_fused; }
 bool Ane::full_dit() const { return impl_->is_full; }
 bool Ane::int8_weights() const { return impl_->is_int8_weights; }
+bool Ane::decoder_int8_weights() const { return impl_->is_decoder_int8_weights; }
 
 bool Ane::full_step(const float * x_in, int64_t frames, int64_t latent_dim, int64_t nb, uint64_t generation,
                     const std::vector<std::vector<std::vector<FullCond>>> & conds,
@@ -505,14 +508,14 @@ bool Ane::full_step(const float * x_in, int64_t frames, int64_t latent_dim, int6
         for (const auto & c : conds[0][(size_t)br]) tot += c.tokens;
         max_cond = std::max(max_cond, tot);
     }
-    // Plan how to partition nb branches into available B buckets (e.g. 3 -> 2 + 1).
+    // Plan how to partition nb branches into available B buckets (e.g. 3 -> 3 or 2 + 1).
     struct Chunk { int bucket_idx; int64_t br_start; int B; };
     std::vector<Chunk> plan_chunks;
     for (int64_t br = 0; br < nb;) {
         const int rem = (int)(nb - br);
         int bi = -1;
         int chosenB = 0;
-        for (int tryB = std::min(rem, 2); tryB >= 1; --tryB) {
+        for (int tryB = std::min(rem, 4); tryB >= 1; --tryB) {
             bi = impl_->findFullBucket(tryB, frames, max_cond);
             if (bi >= 0) { chosenB = tryB; break; }
         }

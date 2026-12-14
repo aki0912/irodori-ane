@@ -66,10 +66,13 @@ for index, rate in enumerate((12, 10)):
     stage = codec.Stage(index, 24, rate, 3, 2, 4)
     with patch.object(codec, "values", values):
         for enabled in (False, True):
-            program = codec.stage_program({}, stage, phase_upsampling=enabled)
-            function = program.functions["main"]
-            assert tuple(function.outputs[0].shape) == (1, 2, 1, 24 * rate)
-            ops = [op.op_type for op in function.operations]
-            assert ops.count("conv_transpose") == (0 if enabled else 1)
+            for quantize in (False, True):
+                program = codec.stage_program({}, stage, phase_upsampling=enabled, quantize_weights=quantize)
+                function = program.functions["main"]
+                assert tuple(function.outputs[0].shape) == (1, 2, 1, 24 * rate)
+                ops = [op.op_type for op in function.operations]
+                assert ops.count("conv_transpose") == (0 if enabled else 1)
+                expected_w8 = (7 if enabled else 6) if quantize else 0
+                assert ops.count("constexpr_blockwise_shift_scale") == expected_w8
 
 print(f"OK phase upsampling agrees in {comparisons} random and boundary cases, both stage graphs checked")

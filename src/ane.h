@@ -24,6 +24,7 @@ public:
     bool fused() const;
     bool full_dit() const;
     bool int8_weights() const;
+    bool decoder_int8_weights() const;
     struct FullCond {
         const float * k;  // [tokens, dim] for one block
         const float * v;  // [tokens, dim] for one block

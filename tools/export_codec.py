@@ -48,8 +48,19 @@ def phase_weights(weights, stride):
         channels_out * stride, channels_in, 1, 2))
 
 
-def stage_program(tensors, stage, fuse_tail=False, phase_upsampling=False):
+def quantize_conv_weight(w):
+    # Per-channel symmetric INT8 weight with FP16 activations (W8A16) for ANE.
+    w_f32 = w.astype(np.float32)
+    scale = np.maximum(np.max(np.abs(w_f32), axis=(1, 2, 3), keepdims=True) / 127.0, 1e-7).astype(np.float16)
+    quantized = np.clip(np.rint(w_f32 / scale), -127, 127).astype(np.int8)
+    return mb.constexpr_blockwise_shift_scale(data=quantized, scale=scale)
+
+
+def stage_program(tensors, stage, fuse_tail=False, phase_upsampling=False, quantize_weights=True):
     prefix = f"codec.dec.blk.{stage.index}"
+
+    def conv_w(w):
+        return quantize_conv_weight(w) if (quantize_weights and w.shape[0] > 1) else w
 
     def snake(x, name):
         alpha = values(tensors, name + ".alpha").reshape(1, -1, 1, 1)
@@ -62,7 +73,7 @@ def stage_program(tensors, stage, fuse_tail=False, phase_upsampling=False):
         weights = values(tensors, name + ".weight").transpose(1, 2, 0)
         weights = np.ascontiguousarray(weights[:, :, np.newaxis, :])
         padding = (weights.shape[3] - 1) * dilation // 2
-        return mb.conv(x=x, weight=weights, bias=values(tensors, name + ".bias"),
+        return mb.conv(x=x, weight=conv_w(weights), bias=values(tensors, name + ".bias"),
                        pad_type="custom", pad=[0, 0, padding, padding],
                        dilations=[1, dilation])
 
@@ -95,7 +106,7 @@ def stage_program(tensors, stage, fuse_tail=False, phase_upsampling=False):
                 w_ps[r_idx, :, :, 2] = w_f32[r_idx - pad].astype(np.float16)
         w_ps = np.ascontiguousarray(w_ps.reshape(stride * co, ci, 1, 3))
         b_ps = np.ascontiguousarray(np.tile(b_f16, stride))
-        c = mb.conv(x=x, weight=w_ps, bias=b_ps, pad_type="custom", pad=[0, 0, 1, 1])
+        c = mb.conv(x=x, weight=conv_w(w_ps), bias=b_ps, pad_type="custom", pad=[0, 0, 1, 1])
         r1 = mb.reshape(x=c, shape=[1, stride, co, stage.tile])
         tr = mb.transpose(x=r1, perm=[0, 2, 3, 1])
         return mb.reshape(x=tr, shape=[1, co, 1, stage.tile * stride])
@@ -103,7 +114,7 @@ def stage_program(tensors, stage, fuse_tail=False, phase_upsampling=False):
     def phase_upsample(x, weights, bias, stride):
         channels_out = weights.shape[1]
         width = x.shape[3]
-        hidden = mb.conv(x=x, weight=phase_weights(weights, stride),
+        hidden = mb.conv(x=x, weight=conv_w(phase_weights(weights, stride)),
                          bias=np.repeat(bias, stride), pad_type="custom", pad=[0, 0, 1, 1])
         hidden = mb.reshape(x=hidden, shape=[1, channels_out, stride, width + 1])
         hidden = mb.transpose(x=hidden, perm=[0, 1, 3, 2])
@@ -211,7 +222,10 @@ def stages_for(reader, tensors, fused=False, tail_tile=4096):
             Stage(2, 6144, 1, 192, 192, 39), Stage(3, 3072, 2, 192, 1, 22)]
 
 
-def export(source, destination, fused="full", tail_tile=512):
+def export(source, destination, fused="full", tail_tile=512, weights="int8"):
+    if weights not in ("int8", "fp16"):
+        raise ValueError(f"unsupported weight precision: {weights}")
+    quantize_weights = weights == "int8"
     reader = gguf.GGUFReader(str(source))
     tensors = {tensor.name: tensor for tensor in reader.tensors}
     stages = stages_for(reader, tensors, fused=fused, tail_tile=tail_tile)
@@ -223,6 +237,8 @@ def export(source, destination, fused="full", tail_tile=512):
     }
     if fused == "full":
         manifest["upsampling"] = "phase"
+    if quantize_weights:
+        manifest["weight_precision"] = "int8"
     if destination.exists():
         existing = json.loads((destination / "manifest.json").read_text())
         if existing == manifest and all((destination / f"{stage.name}.mlmodelc").is_dir()
@@ -237,7 +253,8 @@ def export(source, destination, fused="full", tail_tile=512):
         for stage in stages:
             fuse_tail = fused if (fused and stage.index == 2) else False
             model = ct.convert(stage_program(tensors, stage, fuse_tail=fuse_tail,
-                                            phase_upsampling=fused == "full"), source="milinternal",
+                                            phase_upsampling=fused == "full",
+                                            quantize_weights=quantize_weights), source="milinternal",
                                convert_to="mlprogram", minimum_deployment_target=ct.target.iOS18,
                                compute_precision=ct.precision.FLOAT16, skip_model_load=True)
             package = Path(temporary) / f"{stage.name}.mlpackage"
@@ -260,13 +277,15 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("models/codec.ane"))
     parser.add_argument("--fused", choices=["none", "tail", "full"], default="full",
                         help="decoder graph mode: full Stage 2+3 on ANE (default, v4), tail-only (v3), or legacy separate (v2)")
+    parser.add_argument("--weights", choices=("int8", "fp16"), default="int8",
+                        help="weight precision for decoder convolutions (default: int8 per-channel W8A16)")
     parser.add_argument("--tail-tile", type=int, help="tile size for fused codec_2 (default 512 for full, 4096 for tail)")
     arguments = parser.parse_args()
     mode = None if arguments.fused == "none" else arguments.fused
     tail_tile = arguments.tail_tile if arguments.tail_tile is not None else (4096 if mode == "tail" else 512)
     if mode and not (2 * (61 if mode == "tail" else 9) < tail_tile <= (8192 if mode == "tail" else 1024)):
         parser.error("tail tile must be 123–8192 for tail or 19–1024 for full")
-    export(arguments.model, arguments.output, fused=mode, tail_tile=tail_tile)
+    export(arguments.model, arguments.output, fused=mode, tail_tile=tail_tile, weights=arguments.weights)
 
 
 if __name__ == "__main__":

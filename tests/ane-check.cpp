@@ -58,8 +58,16 @@ int main(int argc, char ** argv) {
             }
             const auto ref_v = cpu_dit.velocity(x_in, frames, 0.7f, 0.25f, prep, branches);
             const auto ane_v = ane_dit.velocity(x_in, frames, 0.7f, 0.25f, prep, branches);
-            compare("dit.full", ane_v, ref_v, ane.int8_weights() ? 25.0 : 35.0);
+            const double dit_gate = ane.int8_weights() ? 25.0 : 35.0;
+            compare("dit.full", ane_v, ref_v, dit_gate);
             if (ane.predictions() != 1) throw std::runtime_error("unexpected full_dit prediction count");
+            if (!cpu_dit.meanflow()) {
+                std::vector<Branch> b3 = branches;
+                b3.push_back(branches.front());
+                const auto ref_b3 = cpu_dit.velocity(x_in, frames, 0.7f, 0.25f, prep, b3);
+                const auto ane_b3 = ane_dit.velocity(x_in, frames, 0.7f, 0.25f, prep, b3);
+                compare("dit.full.b3", ane_b3, ref_b3, dit_gate);
+            }
 
             // Simulate allocator reuse by putting a new sentence in exactly the same K/V buffers.
             for (float & v : cond.text) v = -v;
@@ -199,7 +207,7 @@ int main(int argc, char ** argv) {
                 for (float & x : latent) x = normal(rng);
                 const auto before = ane.predictions();
                 const auto whole = hybrid.decode(latent);
-                compare("decoder", whole, cpu.decode(latent));
+                compare("decoder", whole, cpu.decode(latent), ane.decoder_int8_weights() ? 29.0 : 35.0);
                 const auto before_stream = ane.predictions();
                 std::vector<float> streamed;
                 const auto result = hybrid.decode(latent, nullptr, [&](const float * data, int64_t n) {
