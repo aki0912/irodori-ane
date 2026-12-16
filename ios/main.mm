@@ -107,7 +107,7 @@ NSDictionary *summary(NSArray<NSDictionary *> *rows, NSString *backend) {
               @"min_seconds": @(values.front()), @"max_seconds": @(values.back()) };
 }
 
-NSString *benchmark(NSArray<NSString *> *arguments) {
+NSString *benchmark(NSArray<NSString *> *arguments, bool suite = false) {
     NSString *variant = arguments.count > 1 ? arguments[1] : @"mf";
     NSString *backend = arguments.count > 2 ? arguments[2] : @"ane";
     NSInteger repeats = 5;
@@ -115,7 +115,8 @@ NSString *benchmark(NSArray<NSString *> *arguments) {
         NSScanner *scanner = [NSScanner scannerWithString:arguments[3]];
         if (![scanner scanInteger:&repeats] || !scanner.isAtEnd) throw std::runtime_error("repeat count must be an integer");
     }
-    if (!([variant isEqual:@"mf"] || [variant isEqual:@"v5"])) throw std::runtime_error("model must be mf or v5");
+    if (![@[@"mf", @"v5", @"pdd2", @"pdd4"] containsObject:variant])
+        throw std::runtime_error("model must be mf, v5, pdd2 or pdd4");
     const bool stream = [backend isEqual:@"stream"];
     bool compare = false;
 #ifdef IRODORI_REFERENCE
@@ -126,8 +127,9 @@ NSString *benchmark(NSArray<NSString *> *arguments) {
     }
     if (repeats < 1 || repeats > 100) throw std::runtime_error("repeat count must be between 1 and 100");
     NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSString *outputName = suite ? [@"suite-" stringByAppendingString:variant] : variant;
     NSString *suffix = compare ? @"-compare.json" : stream ? @"-stream.json" : @".json";
-    NSURL *reportURL = [documents URLByAppendingPathComponent:[variant stringByAppendingString:suffix]];
+    NSURL *reportURL = [documents URLByAppendingPathComponent:[outputName stringByAppendingString:suffix]];
     NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
     NSMutableDictionary *report = [@{ @"variant": variant, @"backend": backend, @"requested_repeats": @(repeats),
         @"rows": rows, @"errors": @0, @"status": @"starting", @"warmup_runs_per_backend": @1,
@@ -152,6 +154,8 @@ NSString *benchmark(NSArray<NSString *> *arguments) {
         std::unique_ptr<irodori::Ane> ane;
         std::unique_ptr<irodori::Synthesizer> cpuEngine, aneEngine;
         NSArray<NSString *> *backends = [backend isEqual:@"both"] ? @[ @"cpu", @"ane" ] : @[ backend ];
+        if (suite && ([variant isEqual:@"mf"] || [variant isEqual:@"v5"]))
+            modelDirectory = [modelDirectory URLByAppendingPathComponent:@"coreml-v4.2" isDirectory:YES];
         NSURL *bundleURL = [modelDirectory URLByAppendingPathComponent:[variant stringByAppendingString:@".ane"] isDirectory:YES];
 #ifdef IRODORI_REFERENCE
         std::unique_ptr<reference::Gguf> previous;
@@ -252,7 +256,7 @@ NSString *benchmark(NSArray<NSString *> *arguments) {
                     if (noise > 0) row[@"waveform_snr_db"] = @(10 * std::log10(signal / noise));
                 }
             }
-            NSString *filename = [NSString stringWithFormat:@"%@-%@.wav", variant, name];
+            NSString *filename = [NSString stringWithFormat:@"%@-%@.wav", outputName, name];
             NSURL *wavURL = [documents URLByAppendingPathComponent:filename];
             irodori::write_wav(wavURL.path.UTF8String, result.samples, engine.sample_rate());
             auto written = irodori::read_wav(wavURL.path.UTF8String);
@@ -334,7 +338,18 @@ NSString *benchmark(NSArray<NSString *> *arguments) {
         @autoreleasepool {
             NSString *message;
             try {
-                message = benchmark(NSProcessInfo.processInfo.arguments);
+                NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
+                if (args.count > 1 && [args[1] isEqual:@"suite"]) {
+                    for (NSString *model in @[@"pdd2", @"mf", @"pdd4", @"v5"]) {
+                        @autoreleasepool {
+                            benchmark(@[args[0], model, @"stream", @"5"], true);
+                        }
+                    }
+                    message = @"Completed all four models.";
+                    log_json(@{@"event": @"suite_complete"});
+                } else {
+                    message = benchmark(args);
+                }
             } catch (const std::exception &error) {
                 message = [NSString stringWithFormat:@"Failed. %s", error.what()];
                 log_json(@{ @"event": @"failed", @"error": @(error.what()) });

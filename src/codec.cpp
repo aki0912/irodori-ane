@@ -25,6 +25,12 @@ Codec::Codec(const Gguf & model, const Kernels & kernels, Ane * ane) : ane_(ane)
     latent_dim_ = (int) m_.u64("irodori-tts.latent_dim");
     hop_ = (int) m_.u64("irodori-tts.codec.hop_length");
     sample_rate_ = (int) m_.u64("speech.sample_rate");
+    if (ane_ && ane_->distilled()) {
+        hop_ = 960;
+        sample_rate_ = 24000;
+        reach_ = (int)ane_->decoder_tile(0).halo;
+        return;
+    }
     rates_ = m_.ints("irodori-tts.codec.decoder_rates");
     int64_t product = 1;
     for (int64_t r : rates_) {
@@ -235,6 +241,22 @@ std::vector<float> Codec::decode_tail(float * x, int64_t rows, const Sink & sink
 std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage & stage, const Sink & sink) const {
     if (latent.size() % latent_dim_ != 0) throw std::runtime_error("the latent is not whole frames");
     int64_t t = (int64_t) latent.size() / latent_dim_;
+    if (ane_ && ane_->distilled()) {
+        if (stage) throw std::invalid_argument("distilled decoder does not expose intermediate stages");
+        const auto tile = ane_->decoder_tile(0);
+        std::vector<float> pcm((size_t)(sink ? std::min(tile.size, t) : t) * hop_);
+        for (int64_t written = 0; written < t;) {
+            const int64_t start = tile.start(written, t);
+            const int64_t end = t <= tile.size ? t : tile.end(start, t);
+            float * output = pcm.data() + (sink ? 0 : written * hop_);
+            ane_->decode_tile(0, latent.data() + start * latent_dim_, written - start, end - written,
+                              output, (int)std::min(tile.size, t - start));
+            if (sink) sink(output, (end - written) * hop_);
+            written = end;
+        }
+        if (sink) return {};
+        return pcm;
+    }
     const Conv & in_proj = conv("codec.dec.in_proj");
     if (in_proj.in != latent_dim_) throw std::runtime_error("codec.dec.in_proj does not read the latent");
     const Conv & conv_in = conv("codec.dec.conv_in");

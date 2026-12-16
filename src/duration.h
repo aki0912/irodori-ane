@@ -48,7 +48,7 @@ struct TokenLayout {
  */
 class Duration {
 public:
-    Duration(const Gguf & model, const Kernels & kernels);
+    Duration(const Gguf & model, const Kernels & kernels, bool distilled = false);
 
     /**
      * The frames of each of `ids`, of text state text[ids, 512], with summary the speaker condition's first row or none,

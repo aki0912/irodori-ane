@@ -42,6 +42,7 @@ Dit::Dit(const Gguf & model, const Kernels & kernels, Ane * ane) : m_(model), k_
     const std::string flow = m_.str("irodori-tts.flow");
     if (flow != "meanflow" && flow != "rf_velocity") throw std::runtime_error("irodori-tts.flow is " + flow + "; only meanflow and rf_velocity are supported");
     meanflow_ = flow == "meanflow";
+    pdd_steps_ = model.pdd_steps();
     dim_ = (int64_t) m_.u64("irodori-tts.dit.dim");
     heads_ = (int64_t) m_.u64("irodori-tts.dit.num_heads");
     layers_ = (int64_t) m_.u64("irodori-tts.dit.num_layers");

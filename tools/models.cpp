@@ -211,6 +211,17 @@ fs::path fetch_file(const fs::path & path, const CatalogFile & file, const std::
 
 std::string model_file(const std::string & argument, bool require_ane) {
     if (argument.size() > 5 && argument.compare(argument.size() - 5, 5, ".gguf") == 0) return argument;
+    std::string local = argument;
+    if (local == "irodori-tts-v5-pdd2") local = "pdd2";
+    if (local == "irodori-tts-v5-pdd4") local = "pdd4";
+    if (local == "pdd2" || local == "pdd4") {
+        const auto installed = setup_dir() / (local + ".gguf");
+        const bool explicit_dir = !environment("IRODORI_MODEL_DIR").empty();
+        const auto path = explicit_dir || fs::is_regular_file(installed) ? installed : fs::path("models") / (local + ".gguf");
+        if (!fs::is_regular_file(path))
+            throw std::runtime_error("missing " + local + "; run .venv/bin/python tools/prepare_pdd.py --model " + local);
+        return path.string();
+    }
     const auto c = choose(argument);
     if (c.file->type == "q8_0") {
         const std::string key = c.model->name == "irodori-tts-v5-mf" ? "mf" : "v5";

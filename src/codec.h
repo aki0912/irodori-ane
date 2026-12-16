@@ -11,7 +11,7 @@
 namespace irodori {
 class Ane;
 
-/** The decoder of Semantic-DACVAE-Japanese-32dim: a latent of 25 frames a second to 48 kHz samples. */
+/** The decoder of Semantic-DACVAE-Japanese-32dim: a latent of 25 frames a second to 48 kHz or distilled 24 kHz samples. */
 class Codec {
 public:
     Codec(const Gguf & model, const Kernels & kernels, Ane * ane = nullptr);

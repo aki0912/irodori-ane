@@ -39,8 +39,6 @@ namespace irodori {
 
 namespace {
 
-constexpr size_t kChunkSamples = 48000;
-
 std::vector<int16_t> pcm16(const std::vector<float> & samples) {
     std::vector<int16_t> out(samples.size());
     for (size_t i = 0; i < samples.size(); i++) out[i] = (int16_t) std::lround(std::max(-1.0f, std::min(1.0f, samples[i])) * 32767.0f);
@@ -71,7 +69,7 @@ CommandLine parse(int argc, char ** argv) {
         o.text = text;
     };
     int at = 2;
-    if (!speaking) {
+    if (!speaking && std::string(argv[at]).rfind("--model", 0) != 0) {
         o.model = argv[at++];
         model_set = true;
     }
@@ -88,7 +86,7 @@ CommandLine parse(int argc, char ** argv) {
             if (i + 1 >= argc) throw std::runtime_error(a + " needs a value");
             return argv[++i];
         };
-        if (a == "--model" && speaking) {
+        if (a == "--model") {
             if (model_set) throw std::runtime_error("give the model once");
             o.model = value();
             if (o.model.empty()) throw std::runtime_error("--model needs a model name or GGUF file");
@@ -127,7 +125,7 @@ CommandLine parse(int argc, char ** argv) {
             const bool next_is_value = has_inline || (i + 1 < argc && std::strncmp(argv[i + 1], "--", 2) != 0);
             o.flags.push_back({name, next_is_value ? value() : ""});
         } else if (speaking && !a.empty() && a[0] != '-') {
-            const bool named_model = a == "v5" || a == "v5-mf" || a == "mf" ||
+            const bool named_model = a == "v5" || a == "v5-mf" || a == "mf" || a == "pdd2" || a == "pdd4" ||
                 a.rfind("irodori-tts-v5", 0) == 0 ||
                 (a.size() >= 5 && a.compare(a.size() - 5, 5, ".gguf") == 0);
             if (i == 2 && named_model && !model_set) {
@@ -244,8 +242,9 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
             const Request r = options.request(std::get<std::string>(*text), values, drawn);
             const Synthesizer::Result result = synth.synthesize(r, found->second);
             const std::vector<int16_t> pcm = pcm16(result.samples);
-            for (size_t at = 0, seq = 0; at < pcm.size(); at += kChunkSamples, seq++) {
-                const size_t n = std::min(kChunkSamples, pcm.size() - at);
+            const size_t chunk_samples = (size_t)synth.sample_rate();
+            for (size_t at = 0, seq = 0; at < pcm.size(); at += chunk_samples, seq++) {
+                const size_t n = std::min(chunk_samples, pcm.size() - at);
                 say("{\"type\":\"chunk\",\"id\":" + json_string(id) + ",\"seq\":" + std::to_string(seq) + ",\"pcm\":\"" +
                     base64(reinterpret_cast<const uint8_t *>(pcm.data() + at), n * 2) + "\"}");
             }
@@ -303,7 +302,7 @@ int serve(int argc, char ** argv) {
     const std::string command = argv[1];
     try {
         if (command == "say" && argc == 3 && (std::string(argv[2]) == "--help" || std::string(argv[2]) == "-h")) {
-            std::puts("usage: irodori-ane say [MODEL] [TEXT | --text TEXT | --file FILE] [--model v5-mf|v5] [-o FILE.wav]\n"
+            std::puts("usage: irodori-ane say [MODEL] [TEXT | --text TEXT | --file FILE] [--model v5-mf|v5|pdd2|pdd4] [-o FILE.wav]\n"
                       "Without text, reads UTF-8 from stdin. Without -o, plays audio with afplay.\n"
                       "The default model is v5-mf. --file - also reads stdin. Other synthesis options are unchanged.");
             return 0;

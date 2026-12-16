@@ -18,6 +18,9 @@ def check(binary, synthesize):
         return result
 
     assert "stdin" in run("--help").stdout
+    for n in ("0", "-1", "101", "2.5", "3x"):
+        result = subprocess.run([str(binary), "bench", "--runs", n], text=True, capture_output=True)
+        assert result.returncode != 0 and "--runs" in result.stderr, result
     run(error="text is empty")
     run("--text", " \n\t", error="text is empty")
     run("--text", "one", "--text", "two", error="choose one text input")
@@ -29,6 +32,17 @@ def check(binary, synthesize):
     with tempfile.TemporaryDirectory(prefix="irodori-cli-") as temporary:
         root = Path(temporary)
         run("--file", root / "missing.txt", error="cannot read text file")
+        missing_env = dict(os.environ, IRODORI_MODEL_DIR=str(root))
+        for name in ("pdd2", "pdd4"):
+            run(name, "こんにちは。", env=missing_env, error="tools/prepare_pdd.py")
+            run("--model", name, "こんにちは。", env=missing_env, error="tools/prepare_pdd.py")
+            worker = subprocess.run([str(binary), "worker", "--model", name],
+                                    text=True, capture_output=True, env=missing_env, timeout=30)
+            assert worker.returncode != 0 and "tools/prepare_pdd.py" in worker.stdout, worker
+            for command in ("bench", "doctor"):
+                result = subprocess.run([str(binary), command, "--model", name],
+                                        text=True, capture_output=True, env=missing_env, timeout=30)
+                assert result.returncode != 0 and "tools/prepare_pdd.py" in result.stdout, result
         if synthesize:
             text = "こんにちは。"
             source = root / "text.txt"

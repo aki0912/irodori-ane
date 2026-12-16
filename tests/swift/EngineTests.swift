@@ -26,6 +26,32 @@ final class EngineTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
     }
 
+    func testDistilledSynthesis() throws {
+        let root = URL(fileURLWithPath: "models", isDirectory: true)
+        var tested = 0
+        for steps in [2, 4] {
+            let model = root.appendingPathComponent("pdd\(steps).gguf")
+            guard FileManager.default.fileExists(atPath: model.path) else { continue }
+            let engine = try IrodoriEngine(modelURL: model, bundleURL: root.appendingPathComponent("pdd\(steps).ane"))
+            XCTAssertEqual(engine.sampleRate, 24_000)
+            let text = "おはようございます。今日はいい天気ですね。"
+            let whole = try engine.synthesize(text: text, voiceURL: nil, caption: nil, instructions: nil, seed: 42)
+            var pcm = Data()
+            var chunks = 0
+            try engine.stream(text: text, voiceURL: nil, caption: nil, instructions: nil, seed: 42,
+                              steps: steps, shouldCancel: { false }) {
+                chunks += 1
+                pcm.append($0)
+            }
+            XCTAssertGreaterThan(chunks, 1)
+            XCTAssertEqual(pcm, whole)
+            XCTAssertThrowsError(try engine.stream(text: text, voiceURL: nil, caption: nil, instructions: nil,
+                                                   seed: 42, steps: 3, shouldCancel: { false }) { _ in XCTFail() })
+            tested += 1
+        }
+        try XCTSkipUnless(tested > 0, "Prepare a PDD model first")
+    }
+
     func testSynthesis() throws {
         let root = URL(fileURLWithPath: "models", isDirectory: true)
         let model = root.appendingPathComponent("mf.gguf")

@@ -16,8 +16,8 @@ const char * kUsage =
     "usage: irodori-ane COMMAND ...\n"
     "  setup [--model v5-mf|v5 | --all] [--from DIR]   install and test models\n"
     "  models                              list installed models\n"
-    "  doctor [--model v5-mf|v5 | --all]   verify hashes and synthesize a test phrase\n"
-    "  bench [--model v5-mf|v5 | --all]    measure warm synthesis time\n"
+    "  doctor [--model v5-mf|v5|pdd2|pdd4 | --all]   verify hashes and synthesize a test phrase\n"
+    "  bench [--model v5-mf|v5|pdd2|pdd4 | --all] [--runs N] [--text TEXT]\n"
     "  say [MODEL] [TEXT | --text TEXT | --file FILE] [--model NAME] [-o OUT.wav]\n"
     "      defaults to v5-mf and reads stdin without TEXT. Omit -o to play audio.\n"
     "  worker MODEL [options]           answers JSON Lines on stdin as speech.cpp's speech worker does\n"
@@ -25,8 +25,9 @@ const char * kUsage =
     "  voice [--lufs X | --keep-loudness] [--model MODEL] REF.wav... OUT.voice.gguf\n"
     "                                   makes a voice file from recordings\n"
     "  say and worker use MODEL.ane beside MODEL.gguf. Override with --ane DIR or use --cpu.\n"
+    "  --all selects the distributed v5-mf and v5 models for setup, doctor and bench.\n"
     "  --version\n"
-    "MODEL accepts v5-mf, v5, a .gguf file or the full name (irodori-tts-v5-mf or irodori-tts-v5).\n";
+    "MODEL accepts v5-mf, v5, pdd2, pdd4, a .gguf file or a full model name.\n";
 
 }
 

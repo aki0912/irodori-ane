@@ -1,5 +1,6 @@
 #include "ane.h"
 #include "codec.h"
+#include "sampler.h"
 #include "dit.h"
 #include <algorithm>
 #include <filesystem>
@@ -51,7 +52,7 @@ int main(int argc, char ** argv) {
             Dit ane_dit(model, kernels, &ane);
             auto prep = ane_dit.prepare(cond);
             std::vector<Branch> branches(1);
-            if (!cpu_dit.meanflow()) {
+            if (cpu_dit.guided()) {
                 Branch uncond;
                 uncond.text = false;
                 branches.push_back(uncond);
@@ -61,7 +62,24 @@ int main(int argc, char ** argv) {
             const double dit_gate = ane.int8_weights() ? 25.0 : 35.0;
             compare("dit.full", ane_v, ref_v, dit_gate);
             if (ane.predictions() != 1) throw std::runtime_error("unexpected full_dit prediction count");
-            if (!cpu_dit.meanflow()) {
+            if (const int steps = cpu_dit.pdd_steps()) {
+                Sampler sampler(ane_dit, model);
+                const auto times = sampler.schedule(steps);
+                const std::vector<float> expected = steps == 2 ? std::vector<float>{1, 0.70710678f, 0} :
+                    std::vector<float>{1, 0.92387953f, 0.70710678f, 0.38268343f, 0};
+                if (times != expected) throw std::runtime_error("incorrect PDD schedule");
+                for (int i = 0; i < steps; ++i) {
+                    const auto all = ane_dit.velocity(x_in, frames, times[i], 0, prep, branches);
+                    const auto head = sampler.velocity(prep, x_in, frames, times, i, {}, false);
+                    if (head.size() != x_in.size()) throw std::runtime_error("wrong PDD head dimensions");
+                    for (int f = 0; f < frames; ++f) {
+                        if (!std::equal(head.begin() + f * latent_dim, head.begin() + (f + 1) * latent_dim,
+                                        all.begin() + (f * steps + i) * latent_dim))
+                            throw std::runtime_error("wrong PDD head selected");
+                    }
+                }
+            }
+            if (cpu_dit.guided()) {
                 std::vector<Branch> b3 = branches;
                 b3.push_back(branches.front());
                 const auto ref_b3 = cpu_dit.velocity(x_in, frames, 0.7f, 0.25f, prep, b3);
@@ -200,7 +218,27 @@ int main(int argc, char ** argv) {
             if (ane.predictions() != 8) throw std::runtime_error("unexpected tile count");
         }
         const auto bundle = std::filesystem::path(argv[2]).parent_path() / "codec.ane";
-        if (std::filesystem::exists(bundle)) {
+        if (ane.distilled()) {
+            Codec codec(model, kernels, &ane);
+            if (codec.sample_rate() != 24000 || codec.hop() != 960)
+                throw std::runtime_error("wrong distilled decoder rate");
+            for (int frames : {1, 7, 24, 31, 32, 33, 48, 49, 91, 257}) {
+                std::vector<float> latent(frames * codec.latent_dim());
+                for (float & x : latent) x = normal(rng) * 0.5f;
+                const auto whole = codec.decode(latent);
+                std::vector<float> streamed;
+                const auto before = ane.predictions();
+                codec.decode(latent, nullptr, [&](const float * block, int64_t n) {
+                    if (streamed.empty() && ane.predictions() != before + 1)
+                        throw std::runtime_error("first PCM requires more than one decoder call");
+                    streamed.insert(streamed.end(), block, block + n);
+                });
+                if (streamed.size() != (size_t)frames * codec.hop() || streamed != whole ||
+                    !std::all_of(whole.begin(), whole.end(), [](float v) { return std::isfinite(v) && std::abs(v) <= 1; }))
+                    throw std::runtime_error("invalid distilled PCM");
+            }
+            std::puts("PDD heads and streamed 24 kHz decoder checked");
+        } else if (std::filesystem::exists(bundle)) {
             Codec cpu(model, kernels), hybrid(model, kernels, &ane);
             for (int frames : {1, 6, 7, 13, 23, 24, 25, 26, 33, 40, 41, 57, 101, 257}) {
                 std::vector<float> latent(frames * cpu.latent_dim());

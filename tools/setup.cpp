@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -138,29 +139,37 @@ void install_model(const fs::path & root, const SetupStage & stage, const fs::pa
     install_bundle(root, stage, from, bundle(key));
 }
 
-void test_synthesis(const fs::path & root, const std::string & key, bool benchmark) {
+void test_synthesis(const fs::path & root, const std::string & key, int runs, const std::string & text) {
     Gguf gguf((root / (key + ".gguf")).string());
     auto kernels = select_kernels(Precision::F32);
     Ane ane(gguf, (root / (key + ".ane")).string());
     Synthesizer synth(gguf, kernels, &ane);
     Request req;
-    req.text = "おはようございます。今日はいい天気ですね。";
+    req.text = text;
     req.seed = 42;
-    std::vector<double> times;
-    for (int i = 0; i < (benchmark ? 4 : 1); ++i) {
+    std::vector<double> times, firsts, codecs;
+    for (int i = 0; i <= runs; ++i) {
         auto predictions = ane.predictions();
         auto start = std::chrono::steady_clock::now();
-        auto result = synth.synthesize(req, {});
+        double first = -1, energy = 0;
+        std::vector<float> audio;
+        auto result = synth.synthesize(req, {}, [&](const float * samples, int64_t n) {
+            if (first < 0) first = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            audio.insert(audio.end(), samples, samples + n);
+        });
         double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-        double energy = 0;
-        for (float x : result.samples) energy += x * x;
-        if (ane.predictions() == predictions || !std::isfinite(energy) || energy < 1e-6)
+        for (float sample : audio) energy += sample * sample;
+        if (ane.predictions() == predictions || audio.empty() || first < 0 || !std::isfinite(energy) || energy < 1e-6)
             throw std::runtime_error("synthesis check failed");
-        if (i > 0) times.push_back(elapsed);
-        if (i == 3) {
+        if (i > 0) { times.push_back(elapsed); firsts.push_back(first); codecs.push_back(result.codec_seconds); }
+        if (i == runs && runs) {
             std::sort(times.begin(), times.end());
-            double duration = (double)result.samples.size() / synth.sample_rate();
-            std::printf("audio %.2f s, warm median %.3f s, RTFx %.2f (3 runs)\n", duration, times[1], duration / times[1]);
+            std::sort(firsts.begin(), firsts.end());
+            std::sort(codecs.begin(), codecs.end());
+            double duration = (double)audio.size() / synth.sample_rate();
+            auto median = [runs](const auto & values) { return (values[(runs - 1) / 2] + values[runs / 2]) / 2; };
+            std::printf("audio %.2f s, warm median %.5f s, RTFx %.2f (%d runs), first PCM %.5f s, codec %.5f s, %d Hz, seed 42\n",
+                        duration, median(times), duration / median(times), runs, median(firsts), median(codecs), synth.sample_rate());
         }
     }
 }
@@ -170,36 +179,65 @@ int setup_command(int argc, char ** argv) {
     std::string cmd = argv[1], selected;
     fs::path from;
     bool all = false;
+    int runs = cmd == "bench" ? 3 : 0;
+    std::string text = "おはようございます。今日はいい天気ですね。";
     for (int i = 2; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") {
-            std::cout << "usage: irodori-ane " << cmd << " [--model v5-mf|v5 | --all]"
-                      << (cmd == "setup" ? " [--from DIR]" : "") << "\n";
+            std::cout << "usage: irodori-ane " << cmd << (cmd == "setup" ? " [--model v5-mf|v5 | --all] [--from DIR]" :
+                " [--model v5-mf|v5|pdd2|pdd4 | --all]") << (cmd == "bench" ? " [--runs N] [--text TEXT]" : "") << "\n";
             return 0;
         }
         if (arg == "--model" && selected.empty() && i+1 < argc) {
             selected = argv[++i];
             if (selected == "v5-mf") selected = "mf";
-            if (selected != "mf" && selected != "v5") throw std::runtime_error("choose v5-mf or v5");
+            if (selected != "mf" && selected != "v5" && selected != "pdd2" && selected != "pdd4") throw std::runtime_error("choose v5-mf, v5, pdd2 or pdd4");
         } else if (arg == "--all") all = true;
-        else if (cmd == "setup" && arg == "--from" && i+1 < argc && from.empty()) {
+        else if (cmd == "bench" && arg == "--runs" && i+1 < argc) {
+            std::string value = argv[++i];
+            auto end = value.data() + value.size();
+            auto result = std::from_chars(value.data(), end, runs);
+            if (result.ec != std::errc() || result.ptr != end || runs < 1 || runs > 100)
+                throw std::runtime_error("--runs needs an integer from 1 to 100");
+        } else if (cmd == "bench" && arg == "--text" && i+1 < argc) {
+            text = argv[++i];
+        } else if (cmd == "setup" && arg == "--from" && i+1 < argc && from.empty()) {
             from = argv[++i];
             if (from.empty() || !fs::is_directory(from)) throw std::runtime_error("--from needs a local directory");
         } else throw std::runtime_error("invalid argument: " + arg);
     }
     if (all && !selected.empty()) throw std::runtime_error("choose --model or --all");
+    if (cmd == "setup" && (selected == "pdd2" || selected == "pdd4"))
+        throw std::runtime_error("PDD models are prepared locally; run .venv/bin/python tools/prepare_pdd.py --model " + selected);
     const auto root = setup_dir();
     if (cmd == "setup" && !from.empty()) from = fs::absolute(from);
     std::cout << "Models: " << root.string() << std::endl;
     if (selected.empty() && cmd == "models") all = true;
-    const auto keys = all ? std::vector<std::string>{"mf","v5"} : std::vector<std::string>{selected.empty() ? "mf" : selected};
+    auto keys = all ? std::vector<std::string>{"mf","v5"} : std::vector<std::string>{selected.empty() ? "mf" : selected};
     if (cmd == "setup") {
         SetupStage stage(root);
         install_bundle(root, stage, from, bundle("codec"));
         for (const auto & key : keys) install_model(root, stage, from, key);
     }
+    if (cmd == "models" && all) { keys.push_back("pdd2"); keys.push_back("pdd4"); }
     bool ok = true;
     for (const auto & key : keys) {
+        if (key == "pdd2" || key == "pdd4") {
+            try {
+                const auto path = fs::path(model_file(key));
+                const auto local_root = path.parent_path();
+                const auto decoder = key == "pdd2" ? "w384-24k.ane" : "w768-24k.ane";
+                if (!fs::is_regular_file(local_root / (key + ".ane") / "manifest.json") ||
+                    !fs::is_regular_file(local_root / decoder / "manifest.json"))
+                    throw std::runtime_error("Core ML bundle missing; run .venv/bin/python tools/prepare_pdd.py --model " + key);
+                std::cout << key << " locally prepared" << std::endl;
+                if (cmd != "models") { test_synthesis(local_root, key, runs, text); std::cout << "OK" << std::endl; }
+            } catch (const std::exception & error) {
+                std::cout << key << " unavailable (" << error.what() << ")" << std::endl;
+                ok = false;
+            }
+            continue;
+        }
         const auto & m = model(key);
         const auto & file = m.files.front();
         const bool check = cmd == "doctor";
@@ -208,7 +246,7 @@ int setup_command(int argc, char ** argv) {
         std::cout << m.name << (ready ? " installed" : " missing or incomplete") << std::endl;
         if (ready && cmd != "models") {
             std::cout << "Checking synthesis..." << std::endl;
-            test_synthesis(root, key, cmd == "bench");
+            test_synthesis(root, key, runs, text);
             std::cout << "OK" << std::endl;
         }
         if (!ready) ok = false;

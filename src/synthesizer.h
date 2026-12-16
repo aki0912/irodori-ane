@@ -52,7 +52,7 @@ struct Request {
 };
 
 /**
- * Irodori-TTS v5-Small or v5-Small-MF from a text to its 48 kHz samples, in one pass: the text, caption and style
+ * Irodori-TTS v5-Small or v5-Small-MF from a text to its PCM samples, in one pass: the text, caption and style
  * conditions, the predicted or fixed length, the sampler, the tail cut and the codec, which decodes only up to its
  * reach past the cut.
  */
@@ -79,6 +79,7 @@ public:
 
     int sample_rate() const { return codec_.sample_rate(); }
     bool meanflow() const { return dit_.meanflow(); }
+    bool guided() const { return dit_.guided(); }
     bool has_caption() const { return text_.has(Condition::Caption); }
     bool has_style() const { return text_.has(Condition::Style); }
     bool has_tags() const { return tags_; }

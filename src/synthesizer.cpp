@@ -39,7 +39,7 @@ int flattening_point(const TailCut & cut, const std::vector<float> & x, int fram
 }  // namespace
 
 Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, Ane * ane)
-    : m_(model), text_(model, kernels), speaker_(model, kernels), duration_(model, kernels), dit_(model, kernels, ane), sampler_(dit_, model),
+    : m_(model), text_(model, kernels), speaker_(model, kernels), duration_(model, kernels, ane && ane->distilled()), dit_(model, kernels, ane), sampler_(dit_, model),
       codec_(model, kernels, ane) {
     latent_dim_ = (int) m_.u64("irodori-tts.latent_dim");
     tail_.window = (int) m_.u64("irodori-tts.tail.window");
@@ -96,7 +96,9 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
                                              const std::function<void()> & checkpoint) {
     // The request's settings, checked as speech.cpp's Synthesizer::check() checks them, before any work.
     const bool reference = voice.tokens > 0;
-    if (r.guidance && meanflow()) throw std::logic_error("a MeanFlow model takes no guidance");
+    if (r.guidance && !guided()) throw std::logic_error("this distilled model takes no guidance");
+    if (dit_.pdd_steps() && r.steps && r.steps != dit_.pdd_steps())
+        throw RequestError("invalid_argument", "PDD requires " + std::to_string(dit_.pdd_steps()) + " steps", "steps");
     const std::string caption = has_caption() ? caption_text(r.caption, caption_prefix_) : "";
     if (caption.empty() && !caption_text(r.caption, "").empty()) {
         throw RequestError("unsupported", "this model was not trained with voice captions; choose the voice with a reference, or leave out voice_caption",
@@ -119,8 +121,8 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     duration_.check(r.length);
     const std::string normalized = normalize_text(r.text);
     if (normalized.empty()) throw RequestError("invalid_argument", "the text is empty after normalization; give a text to speak", "text");
-    const std::optional<std::string> untagged = !meanflow() && tags_ ? strip_tags(normalized) : std::nullopt;
-    const Guidance guidance = meanflow() ? Guidance{} : sampler_.check(r.guidance ? *r.guidance : sampler_.guidance(), steps,
+    const std::optional<std::string> untagged = guided() && tags_ ? strip_tags(normalized) : std::nullopt;
+    const Guidance guidance = !guided() ? Guidance{} : sampler_.check(r.guidance ? *r.guidance : sampler_.guidance(), steps,
                                                                        {reference, !caption.empty(), !style.empty(), untagged.has_value()});
 
     Result out;

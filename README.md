@@ -2,6 +2,17 @@
 
 Apple Silicon 搭載 Mac のターミナルで、日本語の文章を読み上げたり、WAV ファイルに保存したりできます。音声合成には [Irodori-TTS](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF) と Core ML を使います。モデルの準備が済めばオフラインで動作し、入力した文章や録音を外部に送信しません。
 
+## 開発版 0.5.0 で高速に読み上げる
+
+DeNAの蒸留モデルを使う `pdd2` と `pdd4` を追加しました。3.64秒の音声を作るのにかかった時間は、次のとおりです。読み込み後に1回予備合成を行い、5回の中央値を比較しました。
+
+| 端末 | v5-mf（48 kHz） | pdd2（24 kHz） | pdd4（24 kHz） |
+|---|---:|---:|---:|
+| Mac M3 Pro | 144.9 ms | **65.5 ms** | 121.5 ms |
+| iPhone Duo | 129.6 ms | **61.3 ms** | 95.7 ms |
+
+PDDを使うには、ソースからビルドし、Macでモデルを変換します。[準備手順、Swiftでの使い方、最初の音声が届くまでの時間](docs/pdd.md)をご覧ください。以下のHomebrew版では従来どおり `v5-mf` が標準です。
+
 ## Mac で読み上げる
 
 macOS 15 以降の Apple Silicon 搭載 Mac と [Homebrew](https://brew.sh/ja/) が必要です。Python やモデル変換の作業は不要です。
@@ -24,7 +35,7 @@ irodori-ane say --file message.txt -o message.wav
 echo "そろそろ休憩しましょう。" | irodori-ane say
 ```
 
-## モデルを選ぶ
+## Homebrew 版のモデルを選ぶ
 
 | モデル | 用途 | 既定のステップ数 |
 |---|---|---:|
@@ -64,14 +75,14 @@ irodori-ane say --voice speaker.voice.gguf "おかえりなさい。" -o greetin
 - 本家は [Aratako/Irodori-TTS](https://github.com/Aratako/Irodori-TTS)（PyTorch 2.10.0、macOS 既定の FP32、各 3〜5 回の中央値）から SilentCipher 透かし処理を除いた純粋な合成時間です（透かし込みの MPS は `v5-mf` 1,009 ms、`v5` 3,016 ms）。
 - 短文・長文や `irodori-ane --cpu` を含む全測定結果は [Mac での測定結果](docs/macos-performance.md) に記録しています。
 
-### iPhone Duo: 変更前（CPU のみ）から最新 0.4.0 への変化
+### iPhone Duo: 変更前（CPU のみ）から 0.4.0 への変化
 
-| モデル | 変更前（CPU のみ） | ANE 初版 | 最新 0.4.0 | 最初の PCM（0.4.0） | CPU 比 |
+| モデル | 変更前（CPU のみ） | ANE 初版 | 0.4.0 | 最初の PCM（0.4.0） | CPU 比 |
 |---|---:|---:|---:|---:|---:|
 | `v5-mf`（4 ステップ） | 840 ms（RTFx 4.3） | 676 ms | **105 ms（RTFx 34.6）** | **60 ms** | **約 8.0 倍** |
 | `v5`（40 ステップ） | 4,541 ms（RTFx 0.8） | 2,311 ms | **468 ms（RTFx 7.8）**\* | **389 ms** | **約 9.7 倍** |
 
-- 変更前は Accelerate を使う CPU 実行（2 スレッド）、最新 0.4.0 は Core ML（ANE 併用・6 スレッド）で別時期に測定した中央値です。
+- 変更前は Accelerate を使う CPU 実行（2 スレッド）、0.4.0 は Core ML（ANE 併用・6 スレッド）で別時期に測定した中央値です。
 - \* `v5` の 468 ms は W8A16 の DiT と旧 v4 復号器（FP16）での実測値です。`coreml-v4.2` の W8A16 復号器（v4.1 ベース）ではさらに復号時間が短縮されます。
 - 9.24 秒の長文（`v5-mf`・0.4.0）は **240.5 ms**（最初の PCM **119.4 ms**、**RTFx 38.4**）で生成できます。
 
