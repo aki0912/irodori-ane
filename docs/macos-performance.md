@@ -1,5 +1,48 @@
 # macOS で読み上げの待ち時間を減らす
 
+## 原版 irodori-cpu と開発版 0.5.0 の比較
+
+[標準文の合成時間](../README.md#mac-での合成時間)は、Apple M3 Pro（macOS 27.2.1）で「おはようございます。今日はいい天気ですね。」を合成して測りました。参照音声なし、seed 42 で、どの実装でも音声は 3.64 秒です。モデルを読み込んだ後、テキストの処理から全文の復号が終わるまでを計測しました。透かし処理、ファイルへの保存、再生時間は含みません。
+
+### Core ML 版の速さと復号にかかった時間
+
+最初の PCM は合成開始から最初の音声データが届くまでの時間です。速度比は同じモデルの PyTorch 版に対する Core ML 版の倍率です。右端の 2 列は合成時間のうち全文の復号にかかった時間を示します。
+
+| モデル | Core ML RTFx | 最初の PCM | 対 PyTorch CPU | 対 PyTorch MPS | Accelerate 復号 | Core ML 復号 |
+|---|---:|---:|---:|---:|---:|---:|
+| `v5-mf` | 25.1 | 66.7 ms | 11.60 倍 | 6.50 倍 | 631.5 ms | 91.8 ms |
+| `v5` | 6.4 | 496.3 ms | 11.23 倍 | 5.17 倍 | 625.6 ms | 88.0 ms |
+| `pdd2` | 56.1 | 43.6 ms | 9.17 倍 | 4.43 倍 | 627.5 ms | 26.8 ms |
+| `pdd4` | 29.4 | 66.6 ms | 6.96 倍 | 3.28 倍 | 634.0 ms | 71.2 ms |
+
+`pdd2` と `pdd4` は、Accelerate では GGUF 内の 48 kHz 復号器、Core ML と PyTorch では 24 kHz の蒸留復号器を使います。PDD の復号時間には出力レートとモデルの違いも影響します。
+
+### 測定条件
+
+- 2026年12月17日に原版と 0.5.0 を Release ビルド、12 スレッド設定で測りました。条件ごとに予備合成を 1 回行い、続く 5 回の中央値を取りました。Core ML は `bench --runs 5` の結果です。PDD は [PyTorch との比較](pdd.md#macで公式のpytorch版とcore-ml版を比較)で再計測した値を使っています。
+- 原版は [NOTICE](../NOTICE) に記載の `77d1ee0` です。Apple Silicon では行列積に汎用の `plain` カーネルを使います。この結果から AVX-512 対応 CPU での速度は判断できません。0.5.0 の CPU 版は Apple Accelerate を使います。`v5-mf` と `v5` では両者とも同じ Q8_0 GGUF を読み、既定の `f32` で計算しました。原版は PDD に対応していません。
+- PyTorch は 2.10.0 の FP32 です。`v5-mf` と `v5` は12月14日の下表の記録を使いました（CPU の `v5` のみ 3 回、ほかは 5 回）。PDD は12月17日に各 5 回測りました。
+
+### CPU 版の比較を再現する
+
+[開発ガイド](development.md)に従って Release ビルドとモデルを用意し、[同じ計測コード](../tests/bench-cpu.cpp)をそれぞれのライブラリにリンクします。次の例では 4 ステップの `v5-mf` を測ります。
+
+```sh
+git clone https://github.com/nyosegawa/irodori-cpu.git build/irodori-cpu
+git -C build/irodori-cpu checkout --detach 77d1ee09444ff7900011f0d9044e9a7ae2ef1104
+cmake -S build/irodori-cpu -B build/original -DCMAKE_BUILD_TYPE=Release
+cmake --build build/original --target irodori -j 4
+c++ -O3 -DNDEBUG -std=c++17 -Ibuild/irodori-cpu/src tests/bench-cpu.cpp \
+  build/original/libirodori.a -o build/bench-original
+c++ -O3 -DNDEBUG -std=c++17 -Isrc tests/bench-cpu.cpp build/libirodori.a \
+  -framework Accelerate -framework Foundation -framework CoreML -o build/bench-accelerate
+build/bench-original models/mf.gguf
+build/bench-accelerate models/mf.gguf
+build/irodori-ane bench --model v5-mf --runs 5
+```
+
+`v5` の比較には `models/v5.gguf` と `--model v5` を使います。PDD では原版を省き、`models/pdd2.gguf` と `--model pdd2`、または `models/pdd4.gguf` と `--model pdd4` を指定してください。
+
 ## 本家 Aratako/Irodori-TTS（PyTorch）と irodori-ane 0.4.0 の比較
 
 2026年12月14日、Apple M3 Pro（macOS 27.2.1）で本家 [Aratako/Irodori-TTS](https://github.com/Aratako/Irodori-TTS)（`671c62b`、PyTorch 2.10.0）と `irodori-ane 0.4.0`（`coreml-v4.2` W8A16、および `--cpu`）を同じ3文で比較した。本家の時間は、比較条件をそろえるため SilentCipher 透かし処理を除いた値（括弧内に透かし込みの値を併記）。表の数値は中央値（ms）。

@@ -65,15 +65,21 @@ irodori-ane say --voice speaker.voice.gguf "おかえりなさい。" -o greetin
 
 同じ標準文「おはようございます。今日はいい天気ですね。」（音声 3.64 秒、参照音声なし、seed 42）を合成した実測値です。RTFx は 1 秒間に生成できる音声の秒数を表します。モデルの読み込みと再生機器の遅延は含みません。
 
-### Mac（Apple M3 Pro）: 本家 Aratako/Irodori-TTS との同条件比較
+### Mac での合成時間
 
-| モデル | 本家 PyTorch（CPU） | 本家 PyTorch（MPS） | `irodori-ane 0.4.0`（ANE） | 最初の PCM | 本家 MPS 比 | 本家 CPU 比 |
-|---|---:|---:|---:|---:|---:|---:|
-| `v5-mf`（4 ステップ） | 1,681 ms（RTFx 2.2） | 942 ms（RTFx 3.9） | **216 ms（RTFx 16.9）** | **92 ms** | **約 4.4 倍** | **約 7.8 倍** |
-| `v5`（40 ステップ） | 6,418 ms（RTFx 0.6） | 2,952 ms（RTFx 1.2） | **867 ms（RTFx 4.2）** | **745 ms** | **約 3.4 倍** | **約 7.4 倍** |
+Apple M3 Pro では、4 モデルとも Core ML 版が最速でした。PDD の Core ML 版は、冒頭の端末別比較のあとに PyTorch 版と一緒に測り直しました。
 
-- 本家は [Aratako/Irodori-TTS](https://github.com/Aratako/Irodori-TTS)（PyTorch 2.10.0、macOS 既定の FP32、各 3〜5 回の中央値）から SilentCipher 透かし処理を除いた純粋な合成時間です（透かし込みの MPS は `v5-mf` 1,009 ms、`v5` 3,016 ms）。
-- 短文・長文や `irodori-ane --cpu` を含む全測定結果は [Mac での測定結果](docs/macos-performance.md) に記録しています。
+| モデル | 原版 irodori-cpu | 0.5.0 CPU（Accelerate） | PyTorch CPU | PyTorch MPS | 0.5.0 Core ML |
+|---|---:|---:|---:|---:|---:|
+| `v5-mf` | 65,825.5 ms | 1,003.1 ms | 1,680.5 ms | 942.4 ms | **144.9 ms** |
+| `v5` | 234,161.3 ms | 5,048.6 ms | 6,417.8 ms | 2,952.0 ms | **571.4 ms** |
+| `pdd2` | 非対応 | 821.6 ms | 595.0 ms | 287.3 ms | **64.9 ms** |
+| `pdd4` | 非対応 | 1,001.4 ms | 860.7 ms | 405.6 ms | **123.7 ms** |
+
+- [原版の irodori-cpu](https://github.com/nyosegawa/irodori-cpu/tree/77d1ee09444ff7900011f0d9044e9a7ae2ef1104) は Apple Silicon では汎用 C++ で動きます。x86 向けの高速化は使えません。表の 0.5.0 CPU は `irodori-ane --cpu` と同じ実装です。
+- `v5-mf` と `v5` はすべて 48 kHz です。**PDD は PyTorch と Core ML が 24 kHz、Accelerate が 48 kHz** で、復号器も異なります。
+
+[計測条件と CPU 版の再現手順](docs/macos-performance.md) ・ [PDD の短文・長文の比較](docs/pdd.md#macで公式のpytorch版とcore-ml版を比較)
 
 ### iPhone Duo: 変更前（CPU のみ）から 0.4.0 への変化
 
