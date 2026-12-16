@@ -8,10 +8,11 @@ import wave
 from smoke import run
 
 
-def check(root, name, steps):
+def check(root, name, steps, decoder=None):
     text = "おはようございます。今日はいい天気ですね。"
+    options = ["--decoder", decoder] if decoder else []
     wav = root / f"{name}.wav"
-    run("say", "--model", name, "--seed", "42", "--text", text, "-o", wav)
+    run("say", "--model", name, *options, "--seed", "42", "--text", text, "-o", wav)
     with wave.open(str(wav)) as audio:
         assert (audio.getnchannels(), audio.getframerate(), audio.getsampwidth()) == (
             1,
@@ -29,6 +30,7 @@ def check(root, name, steps):
         "worker",
         "--model",
         name,
+        *options,
         "--add-voice",
         f"ref={voice}",
         requests=[
@@ -60,10 +62,24 @@ def check(root, name, steps):
             assert len(pcm) == 27000 * 2
         if key == "normal":
             assert pcm == samples
-    print(f"OK {name} WAV, voice, worker, fixed duration, captions and validation")
+    print(f"OK {name} {decoder or 'default'} WAV, voice, worker, fixed duration, captions and validation")
+    return samples
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        for n in (2, 4):
-            check(Path(directory), f"pdd{n}", n)
+        root = Path(directory)
+        baseline = check(root, "pdd2", 2)
+        check(root, "pdd4", 4)
+        quantized = Path("models/w384-24k-w8a16.ane")
+        if quantized.is_dir():
+            assert check(root, "pdd2", 2, quantized) == baseline
+        fp16 = Path("models/w384-24k.ane")
+        if fp16.is_dir():
+            assert check(root, "pdd2", 2, fp16) != baseline
+        wrong = Path("models/w768-24k.ane")
+        if wrong.is_dir():
+            assert "invalid distilled codec" in run(
+                "say", "--model", "pdd2", "--decoder", wrong, "--text", "テスト",
+                "-o", root / "wrong.wav", expect_error=True,
+            )

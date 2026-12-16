@@ -2,12 +2,35 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+typedef NS_ENUM(NSInteger, IrodoriMode) {
+    IrodoriModeStandard = 0,
+    IrodoriModeHigh = 1,
+};
+
 @interface IrodoriEngine : NSObject
+
+/// Opens PDD2 with the W8A16 w384 decoder from a local model directory.
+- (nullable instancetype)initWithDirectoryURL:(NSURL *)directoryURL
+                                       error:(NSError **)error
+    NS_SWIFT_NAME(init(directoryURL:));
+
+/// Standard uses PDD2 and w384. High uses v5-mf and w768. Both decoders are W8A16.
+- (nullable instancetype)initWithDirectoryURL:(NSURL *)directoryURL
+                                        mode:(IrodoriMode)mode
+                                       error:(NSError **)error
+    NS_SWIFT_NAME(init(directoryURL:mode:)) NS_DESIGNATED_INITIALIZER;
 
 - (nullable instancetype)initWithModelURL:(NSURL *)modelURL
                                bundleURL:(NSURL *)bundleURL
                                    error:(NSError **)error
-    NS_SWIFT_NAME(init(modelURL:bundleURL:)) NS_DESIGNATED_INITIALIZER;
+    NS_SWIFT_NAME(init(modelURL:bundleURL:));
+
+/// Supply a local 24 kHz decoder (w384 for PDD2, w384 or w768 for v5-mf), or nil for the model default.
+- (nullable instancetype)initWithModelURL:(NSURL *)modelURL
+                               bundleURL:(NSURL *)bundleURL
+                              decoderURL:(nullable NSURL *)decoderURL
+                                   error:(NSError **)error
+    NS_SWIFT_NAME(init(modelURL:bundleURL:decoderURL:)) NS_DESIGNATED_INITIALIZER;
 
 - (instancetype)init NS_UNAVAILABLE;
 + (instancetype)new NS_UNAVAILABLE;

@@ -9,6 +9,51 @@ final class EngineTests: XCTestCase {
                                                bundleURL: root.appendingPathComponent("mf.ane")))
     }
 
+    func testDirectoryModesRejectMissingAndRemoteDirectories() throws {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let remote = try XCTUnwrap(URL(string: "https://example.com/models"))
+        for root in [missing, remote] {
+            XCTAssertThrowsError(try IrodoriEngine(directoryURL: root))
+            XCTAssertThrowsError(try IrodoriEngine(directoryURL: root, mode: .high))
+        }
+    }
+
+    func testDirectoryModesMatchExplicitModels() throws {
+        let root = URL(fileURLWithPath: "models", isDirectory: true)
+        let profiles: [(IrodoriMode, String, String, Int)] = [
+            (.standard, "pdd2", "w384-24k-w8a16.ane", 2),
+            (.high, "mf", "w768-24k-w8a16.ane", 4),
+        ]
+        var tested = 0
+        for (mode, model, decoder, steps) in profiles {
+            let modelURL = root.appendingPathComponent("\(model).gguf")
+            let bundleURL = root.appendingPathComponent("\(model).ane")
+            let decoderURL = root.appendingPathComponent(decoder)
+            try XCTSkipUnless([modelURL, bundleURL, decoderURL].allSatisfy {
+                FileManager.default.fileExists(atPath: $0.path)
+            }, "Prepare both mode models and W8A16 decoders first")
+            let engine: IrodoriEngine
+            if mode == .standard {
+                engine = try IrodoriEngine(directoryURL: root)
+            } else {
+                engine = try IrodoriEngine(directoryURL: root, mode: mode)
+            }
+            let explicit = try IrodoriEngine(modelURL: modelURL, bundleURL: bundleURL, decoderURL: decoderURL)
+            XCTAssertEqual(engine.sampleRate, 24_000)
+            let text = "おはようございます。今日はいい天気ですね。"
+            let pcm = try engine.synthesize(text: text, voiceURL: nil, caption: nil, instructions: nil, seed: 42)
+            let expected = try explicit.synthesize(text: text, voiceURL: nil, caption: nil, instructions: nil, seed: 42)
+            XCTAssertEqual(pcm, expected)
+            XCTAssertEqual(pcm.count, 91 * 960 * MemoryLayout<Float>.size)
+            var streamed = Data()
+            try engine.stream(text: text, voiceURL: nil, caption: nil, instructions: nil, seed: 42,
+                              steps: steps, shouldCancel: { false }) { streamed.append($0) }
+            XCTAssertEqual(streamed, pcm)
+            tested += 1
+        }
+        XCTAssertEqual(tested, 2)
+    }
+
     func testVoiceCreationRejectsMissingModelAndRemoteURLs() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = root.appendingPathComponent("missing.gguf")
@@ -29,10 +74,14 @@ final class EngineTests: XCTestCase {
     func testDistilledSynthesis() throws {
         let root = URL(fileURLWithPath: "models", isDirectory: true)
         var tested = 0
-        for steps in [2, 4] {
+        let fp16 = root.appendingPathComponent("w384-24k.ane")
+        let profiles: [(Int, URL?)] = [(2, nil), (4, nil), (2, fp16)]
+        for (steps, decoder) in profiles {
             let model = root.appendingPathComponent("pdd\(steps).gguf")
             guard FileManager.default.fileExists(atPath: model.path) else { continue }
-            let engine = try IrodoriEngine(modelURL: model, bundleURL: root.appendingPathComponent("pdd\(steps).ane"))
+            if let decoder, !FileManager.default.fileExists(atPath: decoder.path) { continue }
+            let engine = try IrodoriEngine(modelURL: model, bundleURL: root.appendingPathComponent("pdd\(steps).ane"),
+                                           decoderURL: decoder)
             XCTAssertEqual(engine.sampleRate, 24_000)
             let text = "おはようございます。今日はいい天気ですね。"
             let whole = try engine.synthesize(text: text, voiceURL: nil, caption: nil, instructions: nil, seed: 42)
@@ -50,6 +99,29 @@ final class EngineTests: XCTestCase {
             tested += 1
         }
         try XCTSkipUnless(tested > 0, "Prepare a PDD model first")
+    }
+
+    func testMeanFlowDecoderSelection() throws {
+        let root = URL(fileURLWithPath: "models", isDirectory: true)
+        let model = root.appendingPathComponent("mf.gguf")
+        let bundle = root.appendingPathComponent("mf.ane")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: model.path), "Prepare the MF model first")
+        var tested = 0
+        for name in ["w384-24k", "w768-24k", "w384-24k-w8a16", "w768-24k-w8a16"] {
+            let decoder = root.appendingPathComponent("\(name).ane")
+            guard FileManager.default.fileExists(atPath: decoder.path) else { continue }
+            let engine = try IrodoriEngine(modelURL: model, bundleURL: bundle, decoderURL: decoder)
+            XCTAssertEqual(engine.sampleRate, 24_000)
+            let text = "おはようございます。今日はいい天気ですね。"
+            let whole = try engine.synthesize(text: text, voiceURL: nil, caption: nil, instructions: nil, seed: 42)
+            XCTAssertEqual(whole.count, 91 * 960 * MemoryLayout<Float>.size)
+            var streamed = Data()
+            try engine.stream(text: text, voiceURL: nil, caption: nil, instructions: nil, seed: 42,
+                              steps: 4, shouldCancel: { false }) { streamed.append($0) }
+            XCTAssertEqual(streamed, whole)
+            tested += 1
+        }
+        try XCTSkipUnless(tested > 0, "Prepare a 24 kHz decoder first")
     }
 
     func testSynthesis() throws {

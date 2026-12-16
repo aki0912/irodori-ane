@@ -13,6 +13,8 @@ from coremltools.converters.mil import Builder as mb
 from coremltools.converters.mil.mil import types
 import numpy as np
 
+from export_codec import quantize_conv_weight
+
 TILE = 32
 HALO = 8
 SOURCE_HASHES = {
@@ -39,7 +41,7 @@ def load_weights(path):
     return result
 
 
-def decoder_program(weights, sample_rate, tile=TILE, masked=True):
+def decoder_program(weights, sample_rate, tile=TILE, masked=True, quantize=False):
     strides = (12, 10, 4 if sample_rate == 24000 else 8, 2)
 
     @mb.program(
@@ -77,13 +79,17 @@ def decoder_program(weights, sample_rate, tile=TILE, masked=True):
                 )
             )
 
+        def conv_weight(w):
+            # Keep the final mono projection in FP16, as for the 48 kHz codec.
+            return quantize_conv_weight(w) if quantize and w.shape[0] > 1 else w
+
         def conv(value, name, dilation=1):
             w = weight(name + ".weight")[:, :, None, :]
             pad = (w.shape[-1] - 1) * dilation // 2
             return mask(
                 mb.conv(
                     x=value,
-                    weight=w,
+                    weight=conv_weight(w),
                     bias=weight(name + ".bias"),
                     pad_type="custom",
                     pad=[0, 0, pad, pad],
@@ -104,7 +110,7 @@ def decoder_program(weights, sample_rate, tile=TILE, masked=True):
             width = tile * scale
             value = mb.conv(
                 x=value,
-                weight=phase.reshape(co * stride, ci, 1, 3),
+                weight=conv_weight(phase.reshape(co * stride, ci, 1, 3)),
                 bias=np.repeat(weight(name + ".bias"), stride),
                 pad_type="custom",
                 pad=[0, 0, 1, 1],
@@ -130,7 +136,9 @@ def decoder_program(weights, sample_rate, tile=TILE, masked=True):
     return program
 
 
-def export(source, destination):
+def export(source, destination, weights="fp16"):
+    if weights not in ("fp16", "int8"):
+        raise ValueError("weights must be fp16 or int8")
     config = json.loads((source / "config.json").read_text())
     sample_rate = config["sample_rate"]
     checkpoint = source / "model.safetensors"
@@ -153,7 +161,7 @@ def export(source, destination):
         width=width,
         model="decoder.mlmodelc",
         full_model="decoder_full.mlmodelc",
-        weight_precision="fp16",
+        weight_precision=weights,
         source_sha256=digest,
     )
     if destination.exists():
@@ -171,7 +179,7 @@ def export(source, destination):
         output.mkdir()
         for name, masked in (("decoder", True), ("decoder_full", False)):
             model = ct.convert(
-                decoder_program(tensors, sample_rate, masked=masked),
+                decoder_program(tensors, sample_rate, masked=masked, quantize=weights == "int8"),
                 source="milinternal",
                 convert_to="mlprogram",
                 minimum_deployment_target=ct.target.iOS18,
@@ -193,5 +201,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--weights", choices=["fp16", "int8"], default="fp16")
     args = parser.parse_args()
-    export(args.source, args.output)
+    export(args.source, args.output, args.weights)

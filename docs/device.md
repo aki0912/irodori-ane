@@ -266,7 +266,7 @@ xcrun devicectl device process launch --device "$DEVICE" --terminate-existing \
   --console "$app" mf stream 5
 ```
 
-画面に完了が表示されたら Ctrl+C で終了し、結果を保存してから `mf` を `v5` に替えて実行します。アプリを手動で開くと、既定で v5-mf の ANE 併用版だけを実行します。
+画面に完了が表示されたら Ctrl+C で終了し、結果を保存してから `mf` を `v5` に替えて実行します。アプリを引数なしで開くと標準モード（PDD2 + w384 W8A16）で測定します。高音質モード（v5-mf + w768 W8A16）は `high stream 5` で起動します。[各モードに必要な3点](development.md#swift-から合成する)を `Documents/models` に置いてください。高音質の計測では `coreml-v4.2/mf.ane` があればそちらを優先します。
 
 ```sh
 mkdir -p results/recheck

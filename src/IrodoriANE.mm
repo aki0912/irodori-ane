@@ -1,6 +1,7 @@
 #import "include/IrodoriANE.h"
 
 #include "ane.h"
+#include "mode.h"
 #include "synthesizer.h"
 #include "voice-file.h"
 
@@ -32,9 +33,10 @@ struct Engine {
     std::recursive_mutex mutex;
     bool running = false;
 
-    Engine(NSURL * modelURL, NSURL * bundleURL)
+    Engine(NSURL * modelURL, NSURL * bundleURL, NSURL * decoderURL, int modeWidth = 0)
         : model(file_path(modelURL)), kernels(irodori::select_kernels(irodori::Precision::F32)),
-          ane(model, file_path(bundleURL)), synthesizer(model, kernels, &ane) {}
+          ane(model, file_path(bundleURL), decoderURL ? file_path(decoderURL) : "", modeWidth),
+          synthesizer(model, kernels, &ane) {}
 
     NSData * run(NSString * text, NSURL * voiceURL, NSString * caption, NSString * instructions, uint64_t seed, NSInteger steps,
                  BOOL (^shouldCancel)(void), void (^receive)(NSData *), NSError ** error) {
@@ -90,11 +92,48 @@ struct Engine {
     std::unique_ptr<Engine> _engine;
 }
 
-- (nullable instancetype)initWithModelURL:(NSURL *)modelURL bundleURL:(NSURL *)bundleURL error:(NSError **)error {
+- (nullable instancetype)initWithDirectoryURL:(NSURL *)directoryURL error:(NSError **)error {
+    return [self initWithDirectoryURL:directoryURL mode:IrodoriModeStandard error:error];
+}
+
+- (nullable instancetype)initWithDirectoryURL:(NSURL *)directoryURL mode:(IrodoriMode)mode
+                                       error:(NSError **)error {
     self = [super init];
     if (!self) return nil;
     try {
-        _engine = std::make_unique<Engine>(modelURL, bundleURL);
+        file_path(directoryURL);
+        irodori::Mode selected;
+        switch (mode) {
+            case IrodoriModeStandard: selected = irodori::Mode::Standard; break;
+            case IrodoriModeHigh: selected = irodori::Mode::High; break;
+            default: throw std::invalid_argument("expected standard or high mode");
+        }
+        NSString *model = @(irodori::mode_model(selected));
+        NSURL *modelURL = [directoryURL URLByAppendingPathComponent:[model stringByAppendingString:@".gguf"]];
+        NSURL *bundleURL = [directoryURL URLByAppendingPathComponent:[model stringByAppendingString:@".ane"]];
+        NSURL *decoderURL = [directoryURL URLByAppendingPathComponent:@(irodori::mode_decoder(selected))];
+        _engine = std::make_unique<Engine>(modelURL, bundleURL, decoderURL,
+                                          irodori::mode_width(selected));
+    } catch (const std::exception & exception) {
+        report_error(error, exception.what());
+        return nil;
+    } catch (...) {
+        report_error(error, "Irodori model initialization failed");
+        return nil;
+    }
+    return self;
+}
+
+- (nullable instancetype)initWithModelURL:(NSURL *)modelURL bundleURL:(NSURL *)bundleURL error:(NSError **)error {
+    return [self initWithModelURL:modelURL bundleURL:bundleURL decoderURL:nil error:error];
+}
+
+- (nullable instancetype)initWithModelURL:(NSURL *)modelURL bundleURL:(NSURL *)bundleURL
+                              decoderURL:(NSURL *)decoderURL error:(NSError **)error {
+    self = [super init];
+    if (!self) return nil;
+    try {
+        _engine = std::make_unique<Engine>(modelURL, bundleURL, decoderURL);
     } catch (const std::exception & exception) {
         report_error(error, exception.what());
         return nil;

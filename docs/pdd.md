@@ -1,16 +1,18 @@
 # PDDで日本語を24 kHzの音声にする
 
-0.5.0では、DeNAの[2ステップ版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step)と[4ステップ版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step)を使えます。どちらも[蒸留デコーダー](https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder)で音声を復号します。使用した重みの配布元とライセンスは[モデルの出典](../licenses/DeNA.md)をご覧ください。
+0.5.0の標準モードはPDD2とw384 W8A16です。高音質モード（`--mode high`）ではv5-mfとw768 W8A16を使います。どちらも24 kHzで出力します。
+
+モデルを個別に選ぶ場合は、DeNAの[2ステップ版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step)と[4ステップ版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step)を使えます。どちらも[蒸留デコーダー](https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder)で音声を復号します。使用した重みの配布元とライセンスは[モデルの出典](../licenses/DeNA.md)をご覧ください。
 
 | 選び方 | モデル | デコーダー | 出力 |
 |---|---|---|---|
-| 待ち時間を短くする | `pdd2` | w384-24k | 24 kHz |
+| 待ち時間を短くする | `pdd2` | w384-24k-w8a16 | 24 kHz |
 | 4ステップで生成し、大きいデコーダーを使う | `pdd4` | w768-24k | 24 kHz |
-| 48 kHzの出力を使う | `v5-mf`（標準）、`v5` | 従来の共通デコーダー | 48 kHz |
+| 48 kHzの出力を使う | `--model v5-mf`、`--model v5` | 従来の共通デコーダー | 48 kHz |
 
 ## 3.64秒の音声を作るのにかかった時間
 
-2026年12月17日、同じ端末で測り直したところ、**PDD2の合成速度はv5-mfの約2.21倍（Mac）、約2.12倍（iPhone）** でした。下表の「最初のPCM」は、合成開始から再生用の最初の音声データを受け取るまでの時間です。RTFxは1秒で生成できる音声の秒数です。
+この節のPDD2とPDD4は量子化前のFP16版です。2026年12月17日、同じ端末で測り直したところ、**PDD2の合成速度はv5-mfの約2.21倍（Mac）、約2.12倍（iPhone）** でした。下表の「最初のPCM」は、合成開始から再生用の最初の音声データを受け取るまでの時間です。RTFxは1秒で生成できる音声の秒数です。
 
 | 端末 | モデル | 合成完了 | 最初のPCM | 全文の復号時間 | RTFx |
 |---|---|---:|---:|---:|---:|
@@ -39,6 +41,55 @@ PDDでは生成ステップ、復号器、出力レートが変わります。�
 | 長文（9.24秒） | 150.4 ms（82.5 ms） | 302.6 ms（126.0 ms） | 325.5 ms（126.8 ms） |
 
 短文は「ありがとう。」、長文は「電車が到着するまで、あと少し時間があります。窓の外には、雪をかぶった山が見えました。」です。短文は29フレームで、PDDでは一度に全文を復号できます。この短文ではPDD4の合成はv5-mfより早く終わりましたが、最初のPCMは約10 ms遅く届きました。
+
+## PDD2でw384をW8A16に量子化した効果
+
+**iPhoneで容量とメモリを節約するならW8A16版が向いています。** デコーダーの容量は28.0 MiBから14.2 MiBになり、登録した声で合成した直後のメモリ使用量は約14 MiB減りました。Macではメモリ使用量に明確な差はありませんでした。合成時間の差は両端末とも小さく、起動ごとに速いほうが入れ替わりました。
+
+### 登録した声での速度とメモリ
+
+30秒の録音から登録した声で「おはようございます。今日はいい天気ですね。」を読み上げました。出力は全構成で3.88秒です。時間の単位はms、メモリの単位はMiBです。
+
+| 端末 | w384 | 最初の音声 | 合成完了 | うち復号 | 合成直後 | プロセスのピーク |
+|---|---|---:|---:|---:|---:|---:|
+| Mac M3 Pro | FP16 | 83.2 | 109.8 | 31.6 | 134.8 | 144.3 |
+| Mac M3 Pro | W8A16 | 83.1 | 108.2 | 30.6 | 135.5 | 145.1 |
+| iPhone Duo | FP16 | 75.2 | 90.5 | 18.3 | 1044.3 | 1049.1 |
+| iPhone Duo | W8A16 | 74.7 | 89.7 | 18.0 | 1030.3 | 1035.0 |
+
+合成直後は出力を保持した時点の `phys_footprint` です。ピークは各プロセスで参照なしと3件の参照音声をすべて試した後の `ledger_phys_footprint_peak` で、3回の起動の中央値です。iPhoneのピークはFP16で1048.4〜1049.6 MiB、W8A16で1034.8〜1036.0 MiBでした。OSによってメモリの集計方法が異なるため、同じ端末の中で比較してください。
+
+参照音声なしでは、同じ文の出力は3.64秒でした。
+
+| 端末 | w384 | 最初の音声（ms） | 合成完了（ms） | 合成直後（MiB） |
+|---|---|---:|---:|---:|
+| Mac M3 Pro | FP16 | 44.7 | 66.6 | 70.0 |
+| Mac M3 Pro | W8A16 | 42.5 | 62.9 | 69.7 |
+| iPhone Duo | FP16 | 47.2 | 59.4 | 415.3 |
+| iPhone Duo | W8A16 | 45.1 | 57.0 | 402.5 |
+
+### 声の再現性と発音
+
+録音とは別の3文を合成し、[前回と同じWeSpeakerの評価方法](mf-w8.md#測定条件と限界)で、参照音声と合成音声の話者特徴量のコサイン類似度を求めました。1に近いほど声の特徴が似ています。
+
+| 実録音から合成した文 | Mac FP16 | Mac W8A16 | iPhone FP16 | iPhone W8A16 |
+|---|---:|---:|---:|---:|
+| 標準文 | 0.7275 | 0.7181 | 0.7087 | 0.7026 |
+| サ行が多い文 | 0.5472 | 0.5703 | 0.5519 | 0.5520 |
+| 長文 | 0.7454 | 0.7501 | 0.7510 | 0.7571 |
+| **3文の平均** | **0.6734** | **0.6795** | **0.6705** | **0.6705** |
+
+標準文では両端末でわずかに下がり、長文ではわずかに上がりました。FP16版とW8A16版の出力同士の類似度は3文平均でMacが0.9974、iPhoneが0.9985でした。6組の実効音量差はいずれも0.064 dB未満です。比較用にv5で作った2声でも同じ3文を合成したところ、参照との類似度の平均はMacで0.8254から0.8293、iPhoneで0.8281から0.8276に変わりました。
+
+実録音を使った12本を聴いた範囲では、量子化による声質の変化や新たなノイズは感じませんでした。「白いシャツの袖をそっと」のサ行や、長文の「あと少し」はどちらも明瞭でした。実録音は1件で、複数人によるブラインド評価は行っていません。話者特徴量だけでは発音や自然さの優劣は判断できません。
+
+### 測定方法
+
+2026年12月17日にmacOS 27.2.1（12スレッド）とiOS 27.3（6スレッド）でReleaseビルドを使いました。PDD2のDiT、2ステップ、seed 42、24 kHz出力を固定し、w384の重みだけを変えました。W8A16版では最終出力層をFP16に保ち、他の畳み込みの重みを出力チャンネルごとにINT8に量子化しました。活性値はFP16です。
+
+各構成を別プロセスで3回起動し、2周目は実行順を逆にしました。参照なしと実録音のそれぞれで1回予備合成してから7回計測し、合計21回の中央値を項目ごとに求めました。モデルの読み込み、声の登録と読み込み、WAV保存、再生時間は含みません。温度状態は全計測の前後でnominalでした。
+
+各端末24本のWAVは同じ条件で3周ともバイト単位で一致し、無音やPCMの上下限に達したサンプルはありませんでした。FP16版は[前回のPDD2](mf-w8.md#pdd2pdd4v5-と比較する)の出力とも一致しました。
 
 ## 原版の irodori-cpu と比較する
 
@@ -79,9 +130,24 @@ build/irodori-ane say --model pdd2 --seed 42 "おはようございます。今�
 build/irodori-ane bench --model pdd2 --runs 5
 ```
 
-変換ツールはv5のQ8_0 GGUFとDeNAの配布ファイルのSHA-256を照合します。元の重みを残してダウンロードを再開できるようにするには、変換時に `--cache build/pdd-cache` を付けます。既存のv5ファイルを指定するときは `--base` を使います。PDDはローカルで変換するため、`setup` と `bench --all`、`doctor --all` の対象は従来どおりv5-mfとv5です。
+変換ツールはv5のQ8_0 GGUFとDeNAの配布ファイルのSHA-256を照合します。元の重みを残してダウンロードを再開できるようにするには、変換時に `--cache build/pdd-cache` を付けます。既存のv5ファイルを指定するときは `--base` を使います。`setup` は指定を省くとPDD2を準備します。`setup --all`、`bench --all`、`doctor --all` は従来どおり48 kHzのv5-mfとv5が対象です。
 
 PDD2とPDD4は声の登録、`--voice-caption`、`--instructions`、タグに対応します。ステップ数はそれぞれ2と4に固定され、ガイダンスの強さは変更できません。`--cpu` で比較するときは、GGUFに含まれる従来の復号器を使うため48 kHzになります。
+
+### PDD2で以前のFP16版から移行する
+
+現在の `--model pdd2` はw384 W8A16を生成します。以前のFP16版だけを持っている場合は、次の手順でデコーダーを追加できます。v5-mf用に作成済みなら再利用できます。
+
+```sh
+.venv/bin/python tools/prepare_pdd.py --decoder w384 --weights int8 --output models
+decoder=models/w384-24k-w8a16.ane
+build/irodori-ane bench --model pdd2 --decoder "$decoder" --runs 7
+build/irodori-ane voice --model pdd2 reference.wav speaker.voice.gguf
+build/irodori-ane say --model pdd2 --decoder "$decoder" --voice speaker.voice.gguf \
+  --seed 42 --text "おはようございます。今日はいい天気ですね。" -o pdd2-w8.wav
+```
+
+`--decoder` は `worker` でも使えます。PDD2にはw384を指定してください。省略すると `w384-24k-w8a16.ane` を使います。前のFP16版を使うには、`.venv/bin/python tools/prepare_pdd.py --decoder w384 --weights fp16 --output models` で準備し、`--model pdd2 --decoder models/w384-24k.ane` を指定してください。
 
 ## SwiftとiPhoneで使う
 
@@ -89,20 +155,33 @@ PDD2とPDD4は声の登録、`--voice-caption`、`--instructions`、タグに対
 
 | モデル | GGUF | DiT | デコーダー |
 |---|---|---|---|
-| pdd2 | `pdd2.gguf` | `pdd2.ane` | `w384-24k.ane` |
+| pdd2 | `pdd2.gguf` | `pdd2.ane` | `w384-24k-w8a16.ane` |
 | pdd4 | `pdd4.gguf` | `pdd4.ane` | `w768-24k.ane` |
 
 [Swiftの使用例](development.md#swift-から合成する)でファイル名を上表のGGUFとDiTに変更します。再生には `engine.sampleRate` を使ってください。PDDでは1秒あたり25フレームを生成し、1フレームを960サンプルに復号します。従来の48 kHzで再生すると速さも声の高さも変わります。先読みする場合は `maxBranches: 1` を指定します。
 
+PDD2は `try IrodoriEngine(directoryURL: directory)` だけで初期化できます。FP16版を指定する場合は `init(modelURL:bundleURL:decoderURL:)` の `decoderURL` に `w384-24k.ane` を渡してください。
+
 [実機での計測手順](device.md#実機で再現する)の `mf stream 5` を `pdd2 stream 5` または `pdd4 stream 5` に替えると、個別に測定できます。4モデルを続けて測るときは、各GGUFとPDDの4つのCore MLフォルダを `Documents/models` に置きます。配布版の `mf.ane`、`v5.ane`、`codec.ane` は `Documents/models/coreml-v4.2` に配置してください。起動引数を `suite` にすると、各モデルの結果を `Documents/suite-pdd2-stream.json` などに保存します。
+
+登録した声で両版を測る場合は、w384のFP16版も準備し、[参照音声の準備と試聴ページの作り方](mf-w8.md#計測と試聴を再現する)に従って `s1` 〜 `s3` を登録します。標準文の時間を測る実録音は `s1` にします。`$out` は登録時と同じ出力先です。Macでは次のように各プロセスを起動します。
+
+```sh
+cmake --build build --target decoder-bench
+for profile in pdd2 pdd2int; do
+  build/decoder-bench "$profile" models/pdd2.gguf models/pdd2.ane models "$out/voices" "$out/mac"
+done
+```
+
+iPhoneでは `Documents/models` にPDD2のGGUF、DiT、w384の両版を置き、`voice-bench pdd2` と `voice-bench pdd2int` で個別に起動します。MacとiPhoneのWAVをそろえて試聴ページを生成すると、最初にPDD2の両版が表示されます。
 
 ## 最適化と精度の確認
 
 DiTは各ステップで1回だけ条件付き推論を行います。学習時と同じ余弦曲線に沿って時刻を選び、ステップごとに対応する32チャンネルの出力を使います。12層をまとめたCore MLグラフは重みをINT8、演算をFP16にし、1ブランチ用の入力形状を5種類用意しました。
 
-復号器はFP16で32フレームずつ処理します。前後8フレームを重ね、境界の影響がある部分を捨てます。32フレーム未満のときだけ、余白が各層の出力に影響しないようマスクをかけます。32フレーム分がそろったときはマスクを省き、1回の推論で最初のPCMを返します。
+復号器は32フレームずつ処理します。前後8フレームを重ね、境界の影響がある部分を捨てます。32フレーム未満のときだけ、余白が各層の出力に影響しないようマスクをかけます。32フレーム分がそろったときはマスクを省き、1回の推論で最初のPCMを返します。
 
-Macで乱数入力を使って比較したところ、DiTの出力とQ8_0のCPU計算との信号対雑音比（SNR）はPDD2が27.1 dB、PDD4が25.7 dBでした。復号器は1〜91フレームの7通りで、同じ重みを使ったPyTorchのFP32計算と比較しました。SNRは384チャンネル版で44.6〜46.6 dB、768チャンネル版で47.6〜49.2 dBでした。これらは数値の一致度を示す指標です。
+Macで乱数入力を使って比較したところ、DiTの出力とQ8_0のCPU計算との信号対雑音比（SNR）はPDD2が27.1 dB、PDD4が25.7 dBでした。FP16版の復号器は1〜91フレームの7通りで、同じ重みを使ったPyTorchのFP32計算と比較しました。SNRは384チャンネル版で44.6〜46.6 dB、768チャンネル版で47.6〜49.2 dBでした。これらは数値の一致度を示す指標です。
 
 ```sh
 .venv/bin/python tests/export_pdd.py

@@ -17,7 +17,9 @@ struct Qkvg {
 
 class Ane {
 public:
-    Ane(const Gguf & model, const std::string & directory);
+    // An optional v5-mf or PDD2 decoder bundle replaces only the waveform decoder.
+    Ane(const Gguf & model, const std::string & directory, const std::string & decoder_directory = {},
+        int mode_width = 0);
     ~Ane();
 
     Qkvg qkvg(int block, const std::vector<float> & x);

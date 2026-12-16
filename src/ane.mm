@@ -1,5 +1,6 @@
 #import <CoreML/CoreML.h>
 #include "ane.h"
+#include "mode.h"
 #include "gguf.h"
 #include "stages.h"
 #include "layout.h"
@@ -258,7 +259,13 @@ struct Ane::Impl {
         return best;
     }
 
-    Impl(const Gguf & model, const std::string & directory) {
+    Impl(const Gguf & model, const std::string & directory, const std::string & decoder_directory, int mode_width) {
+        const bool pdd2 = model.pdd_steps() == 2;
+        if (mode_width && (decoder_directory.empty() || mode_width != (pdd2 ? 384 : 768)))
+            throw std::runtime_error("wrong model for synthesis mode");
+        if (!decoder_directory.empty() && !pdd2 && (model.str("irodori-tts.flow") != "meanflow" ||
+            model.u64("irodori-tts.latent_dim") != 32 || model.pdd_steps()))
+            throw std::runtime_error("--decoder requires v5-mf or pdd2");
         NSURL * root = [NSURL fileURLWithPath:[NSString stringWithUTF8String:directory.c_str()] isDirectory:YES];
         root_url = root;
         NSData * data = [NSData dataWithContentsOfURL:[root URLByAppendingPathComponent:@"manifest.json"]];
@@ -351,25 +358,32 @@ struct Ane::Impl {
             provider = [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{@"x": input} error:&error];
             if (!provider) throw failure(@"Core ML provider", error);
         }
-        loadDecoder(model, root);
+        if (decoder_directory.empty()) {
+            loadDecoder(model, root);
+        } else {
+            loadDistilledDecoder([NSURL fileURLWithPath:@(decoder_directory.c_str()) isDirectory:YES],
+                                 mode_width ? mode_width : (pdd2 ? 384 : 0), mode_width != 0);
+        }
         const std::string actualSha = shaFuture.get();
         if (![expectedSha isEqual:[NSString stringWithUTF8String:actualSha.c_str()]])
             throw std::runtime_error("Core ML manifest does not match GGUF");
     }
 
-    void loadDistilledDecoder(NSURL * root, int width) {
-        NSString * name = [NSString stringWithFormat:@"w%d-24k.ane", width];
-        NSURL * folder = [root.URLByDeletingLastPathComponent URLByAppendingPathComponent:name isDirectory:YES];
+    void loadDistilledDecoder(NSURL * folder, int expected_width, bool require_int8 = false) {
         NSData * data = [NSData dataWithContentsOfURL:[folder URLByAppendingPathComponent:@"manifest.json"]];
-        if (!data) throw std::runtime_error("missing " + std::string(name.UTF8String) + "/manifest.json");
+        if (!data) throw std::runtime_error("missing " + std::string(folder.lastPathComponent.UTF8String) + "/manifest.json");
         NSDictionary * m = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         if (![m isKindOfClass:NSDictionary.class] || ![m[@"type"] isEqual:@"distilled_codec"] ||
-            ![m[@"version"] isEqual:@1] || ![m[@"width"] isEqual:@(width)] ||
+            ![m[@"version"] isEqual:@1] || (![m[@"width"] isEqual:@384] && ![m[@"width"] isEqual:@768]) ||
+            (expected_width && ![m[@"width"] isEqual:@(expected_width)]) ||
+            (![m[@"weight_precision"] isEqual:@"fp16"] && ![m[@"weight_precision"] isEqual:@"int8"]) ||
             ![m[@"sample_rate"] isEqual:@24000] || ![m[@"hop"] isEqual:@960] ||
             ![m[@"halo"] isEqual:@8] || ![m[@"tile"] isKindOfClass:NSNumber.class] ||
             ![m[@"model"] isEqual:@"decoder.mlmodelc"] ||
             ![m[@"full_model"] isEqual:@"decoder_full.mlmodelc"])
             throw std::runtime_error("invalid distilled codec manifest");
+        is_decoder_int8_weights = [m[@"weight_precision"] isEqual:@"int8"];
+        if (require_int8 && !is_decoder_int8_weights) throw std::runtime_error("mode requires a W8A16 decoder");
         const int size = [m[@"tile"] intValue];
         if (size <= 16 || size > 128) throw std::runtime_error("invalid distilled codec tile");
         Graph graph(folder, @"decoder", 32, 1, size, config, 960);
@@ -388,7 +402,11 @@ struct Ane::Impl {
     }
 
     void loadDecoder(const Gguf & model, NSURL * root) {
-        if (const int steps = model.pdd_steps()) return loadDistilledDecoder(root, steps == 2 ? 384 : 768);
+        if (const int steps = model.pdd_steps()) {
+            int width = steps == 2 ? 384 : 768;
+            NSString * name = steps == 2 ? @(mode_decoder(Mode::Standard)) : @"w768-24k.ane";
+            return loadDistilledDecoder([root.URLByDeletingLastPathComponent URLByAppendingPathComponent:name isDirectory:YES], width, steps == 2);
+        }
         NSURL * folder = [root.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"codec.ane" isDirectory:YES];
         if (![NSFileManager.defaultManager fileExistsAtPath:folder.path]) return;
         NSData * manifest = [NSData dataWithContentsOfURL:[folder URLByAppendingPathComponent:@"manifest.json"]];
@@ -496,8 +514,8 @@ struct Ane::Impl {
     }
 };
 
-Ane::Ane(const Gguf & model, const std::string & directory) {
-    @autoreleasepool { impl_ = std::make_unique<Impl>(model, directory); }
+Ane::Ane(const Gguf & model, const std::string & directory, const std::string & decoder_directory, int mode_width) {
+    @autoreleasepool { impl_ = std::make_unique<Impl>(model, directory, decoder_directory, mode_width); }
 }
 Ane::~Ane() = default;
 uint64_t Ane::predictions() const { return impl_->predictions; }

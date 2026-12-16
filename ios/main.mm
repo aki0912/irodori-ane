@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "ane.h"
+#include "mode.h"
 #include "synthesizer.h"
 #include "wav.h"
 
@@ -23,6 +24,9 @@
 #include "src/synthesizer.h"
 #undef irodori
 #endif
+
+void decoder_bench(NSString *profile, NSString *gguf, NSString *core, NSString *decoders,
+                   NSString *voices, NSString *output);
 
 namespace {
 
@@ -107,16 +111,23 @@ NSDictionary *summary(NSArray<NSDictionary *> *rows, NSString *backend) {
               @"min_seconds": @(values.front()), @"max_seconds": @(values.back()) };
 }
 
-NSString *benchmark(NSArray<NSString *> *arguments, bool suite = false) {
-    NSString *variant = arguments.count > 1 ? arguments[1] : @"mf";
-    NSString *backend = arguments.count > 2 ? arguments[2] : @"ane";
+NSString *benchmark(NSArray<NSString *> *arguments, bool suite = false, bool decoderTest = false) {
+    NSString *variant = arguments.count > 1 ? arguments[1] : @"standard";
+    const bool preset = [variant isEqual:@"standard"] || [variant isEqual:@"high"];
+    const auto mode = [variant isEqual:@"high"] ? irodori::Mode::High : irodori::Mode::Standard;
+    NSString *backend = arguments.count > 2 ? arguments[2] : (preset ? @"stream" : @"ane");
     NSInteger repeats = 5;
     if (arguments.count > 3) {
         NSScanner *scanner = [NSScanner scannerWithString:arguments[3]];
         if (![scanner scanInteger:&repeats] || !scanner.isAtEnd) throw std::runtime_error("repeat count must be an integer");
     }
-    if (![@[@"mf", @"v5", @"pdd2", @"pdd4"] containsObject:variant])
-        throw std::runtime_error("model must be mf, v5, pdd2 or pdd4");
+    NSString *decoder = preset ? @(irodori::mode_decoder(mode)) : nil;
+    if ([variant isEqual:@"mf-w384"]) decoder = @"w384-24k.ane";
+    if ([variant isEqual:@"mf-w768"]) decoder = @"w768-24k.ane";
+    NSString *modelName = preset ? @(irodori::mode_model(mode)) : decoder ? @"mf" : variant;
+    if (decoder && ![backend isEqual:@"stream"]) throw std::runtime_error("mode and decoder benchmarks require stream");
+    if (![@[@"mf", @"v5", @"pdd2", @"pdd4"] containsObject:modelName])
+        throw std::runtime_error("model must be standard, high, mf, mf-w384, mf-w768, v5, pdd2 or pdd4");
     const bool stream = [backend isEqual:@"stream"];
     bool compare = false;
 #ifdef IRODORI_REFERENCE
@@ -127,7 +138,7 @@ NSString *benchmark(NSArray<NSString *> *arguments, bool suite = false) {
     }
     if (repeats < 1 || repeats > 100) throw std::runtime_error("repeat count must be between 1 and 100");
     NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-    NSString *outputName = suite ? [@"suite-" stringByAppendingString:variant] : variant;
+    NSString *outputName = decoderTest ? [@"decoders-" stringByAppendingString:variant] : suite ? [@"suite-" stringByAppendingString:variant] : variant;
     NSString *suffix = compare ? @"-compare.json" : stream ? @"-stream.json" : @".json";
     NSURL *reportURL = [documents URLByAppendingPathComponent:[outputName stringByAppendingString:suffix]];
     NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
@@ -144,7 +155,7 @@ NSString *benchmark(NSArray<NSString *> *arguments, bool suite = false) {
     save(report, reportURL);
     try {
         NSURL *modelDirectory = [documents URLByAppendingPathComponent:@"models" isDirectory:YES];
-        NSURL *modelURL = [modelDirectory URLByAppendingPathComponent:[variant stringByAppendingString:@".gguf"]];
+        NSURL *modelURL = [modelDirectory URLByAppendingPathComponent:[modelName stringByAppendingString:@".gguf"]];
         if (!stream) irodori::set_threads(2);
         const irodori::Kernels kernels = irodori::select_kernels(irodori::Precision::F32);
         report[@"cpu_kernels"] = @(kernels.name);
@@ -154,9 +165,13 @@ NSString *benchmark(NSArray<NSString *> *arguments, bool suite = false) {
         std::unique_ptr<irodori::Ane> ane;
         std::unique_ptr<irodori::Synthesizer> cpuEngine, aneEngine;
         NSArray<NSString *> *backends = [backend isEqual:@"both"] ? @[ @"cpu", @"ane" ] : @[ backend ];
-        if (suite && ([variant isEqual:@"mf"] || [variant isEqual:@"v5"]))
+        std::string decoderPath;
+        if (decoder) decoderPath = [modelDirectory URLByAppendingPathComponent:decoder].path.UTF8String;
+        if ((suite && ([modelName isEqual:@"mf"] || [modelName isEqual:@"v5"])) ||
+            (preset && mode == irodori::Mode::High && [NSFileManager.defaultManager fileExistsAtPath:
+                [modelDirectory URLByAppendingPathComponent:@"coreml-v4.2/mf.ane"].path]))
             modelDirectory = [modelDirectory URLByAppendingPathComponent:@"coreml-v4.2" isDirectory:YES];
-        NSURL *bundleURL = [modelDirectory URLByAppendingPathComponent:[variant stringByAppendingString:@".ane"] isDirectory:YES];
+        NSURL *bundleURL = [modelDirectory URLByAppendingPathComponent:[modelName stringByAppendingString:@".ane"] isDirectory:YES];
 #ifdef IRODORI_REFERENCE
         std::unique_ptr<reference::Gguf> previous;
         std::unique_ptr<reference::Ane> previousANE;
@@ -176,7 +191,8 @@ NSString *benchmark(NSArray<NSString *> *arguments, bool suite = false) {
             if ([name isEqual:@"cpu"]) {
                 cpuEngine = std::make_unique<irodori::Synthesizer>(model, kernels);
             } else {
-                ane = std::make_unique<irodori::Ane>(model, std::string(bundleURL.path.UTF8String));
+                ane = std::make_unique<irodori::Ane>(model, bundleURL.path.UTF8String, decoderPath,
+                                                     preset ? irodori::mode_width(mode) : 0);
                 aneEngine = std::make_unique<irodori::Synthesizer>(model, kernels, ane.get());
                 report[@"compute_plan"] = @(ane->plan().c_str());
                 report[@"tile"] = @(ane->tile());
@@ -191,6 +207,7 @@ NSString *benchmark(NSArray<NSString *> *arguments, bool suite = false) {
         request.seed = 42;
         report[@"text"] = @(request.text.c_str());
         report[@"seed"] = @(request.seed);
+        if (ane) report[@"decoder_int8"] = @(ane->decoder_int8_weights());
         report[@"steps"] = @(cpuEngine ? cpuEngine->default_steps() : aneEngine->default_steps());
         std::vector<float> referenceAudio;
         auto run = [&](NSString *name, auto &engine, auto *accelerator, const auto &input, NSInteger iteration) {
@@ -287,6 +304,19 @@ NSString *benchmark(NSArray<NSString *> *arguments, bool suite = false) {
                 }
             }
         }
+        if (decoderTest && [modelName isEqual:@"mf"]) {
+            // Additional listening samples, outside the timed runs.
+            NSArray *texts = @[@"ありがとう。", @"静かな図書室で、白いシャツの袖をそっと直した。",
+                               @"電車が到着するまで、あと少し時間があります。窓の外には、雪をかぶった山が見えました。"];
+            for (NSUInteger i = 0; i < texts.count; ++i) {
+                request.text = [texts[i] UTF8String];
+                auto sample = aneEngine->synthesize(request, {});
+                validate(sample.samples);
+                NSString *file = [NSString stringWithFormat:@"%@-%lu.wav", outputName, (unsigned long)i];
+                irodori::write_wav([documents URLByAppendingPathComponent:file].path.UTF8String,
+                                   sample.samples, aneEngine->sample_rate());
+            }
+        }
         report[@"summary"] = stream ? @{ @"stream": summary(rows, @"stream") } : compare
             ? @{ @"old": summary(rows, @"old"), @"new": summary(rows, @"new") }
             : @{ @"cpu": summary(rows, @"cpu"), @"ane": summary(rows, @"ane") };
@@ -339,13 +369,51 @@ NSString *benchmark(NSArray<NSString *> *arguments, bool suite = false) {
             NSString *message;
             try {
                 NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
-                if (args.count > 1 && [args[1] isEqual:@"suite"]) {
-                    for (NSString *model in @[@"pdd2", @"mf", @"pdd4", @"v5"]) {
-                        @autoreleasepool {
-                            benchmark(@[args[0], model, @"stream", @"5"], true);
+                const bool decoders = args.count > 1 && [args[1] isEqual:@"mf-decoders"];
+                if (args.count == 2 && [args[1] isEqual:@"voice-bench-clean"]) {
+                    NSFileManager *fm = NSFileManager.defaultManager;
+                    NSString *docs = [fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject.path;
+                    for (NSString *dir in @[@"mfw8-input", @"mfw8-output", @"mfw8-output2", @"mfw8-output3"]) {
+                        NSString *path = [docs stringByAppendingPathComponent:dir];
+                        NSString *pattern = [dir isEqual:@"mfw8-input"] ? @"s[123]\\.voice\\.gguf" :
+                            @"(mf|pdd2|pdd2int|pdd4|v5|384fp|384int|768fp|768int)(\\.json|-(none|s[123])-(standard|hiss|long)\\.wav)";
+                        NSPredicate *owned = [NSPredicate predicateWithFormat:@"SELF MATCHES %@", pattern];
+                        for (NSString *name in [fm contentsOfDirectoryAtPath:path error:nil]) {
+                            if ([owned evaluateWithObject:name] &&
+                                ![fm removeItemAtPath:[path stringByAppendingPathComponent:name] error:nil])
+                                throw std::runtime_error("cannot remove voice comparison file");
                         }
                     }
-                    message = @"Completed all four models.";
+                    message = @"Removed voice comparison files.";
+                    log_json(@{@"event":@"voice_cleanup"});
+                } else if ((args.count == 3 || args.count == 4) && [args[1] isEqual:@"voice-bench"]) {
+                    NSString *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
+                                                                        inDomains:NSUserDomainMask].firstObject.path;
+                    NSString *models = [docs stringByAppendingPathComponent:@"models"];
+                    NSString *input = [docs stringByAppendingPathComponent:@"mfw8-input"];
+                    NSString *output = [docs stringByAppendingPathComponent:@"mfw8-output"];
+                    if (args.count == 4) {
+                        if (![@[@"2", @"3"] containsObject:args[3]]) throw std::runtime_error("invalid repeat");
+                        output = [output stringByAppendingString:args[3]];
+                    }
+                    NSString *variant = [args[2] isEqual:@"pdd2int"] ? @"pdd2" : args[2];
+                    bool pdd = [@[@"pdd2", @"pdd4"] containsObject:variant];
+                    NSString *model = pdd || [variant isEqual:@"v5"] ? variant : @"mf";
+                    NSString *core = pdd ? models : [models stringByAppendingPathComponent:@"coreml-v4.2"];
+                    decoder_bench(args[2], [models stringByAppendingPathComponent:[model stringByAppendingString:@".gguf"]],
+                                  [core stringByAppendingPathComponent:[model stringByAppendingString:@".ane"]],
+                                  models, input, output);
+                    message = @"Completed voice comparison.";
+                    log_json(@{@"event":@"voice_complete", @"profile":args[2]});
+                } else if (decoders || (args.count > 1 && [args[1] isEqual:@"suite"])) {
+                    NSArray *models = decoders ? @[@"mf-w384", @"mf", @"mf-w768", @"pdd2", @"pdd4", @"v5"]
+                                               : @[@"pdd2", @"mf", @"pdd4", @"v5"];
+                    for (NSString *model in models) {
+                        @autoreleasepool {
+                            benchmark(@[args[0], model, @"stream", @"5"], true, decoders);
+                        }
+                    }
+                    message = @"Completed all models.";
                     log_json(@{@"event": @"suite_complete"});
                 } else {
                     message = benchmark(args);

@@ -11,6 +11,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <optional>
+#include <mach-o/dyld.h>
 #include <stdexcept>
 #include <stdio.h>
 #include <sys/file.h>
@@ -139,10 +141,50 @@ void install_model(const fs::path & root, const SetupStage & stage, const fs::pa
     install_bundle(root, stage, from, bundle(key));
 }
 
-void test_synthesis(const fs::path & root, const std::string & key, int runs, const std::string & text) {
+// Load the converter shipped with this executable, independent of the working directory.
+fs::path converter() {
+    uint32_t length = 0;
+    _NSGetExecutablePath(nullptr, &length);
+    std::vector<char> path(length);
+    if (_NSGetExecutablePath(path.data(), &length)) throw std::runtime_error("cannot locate executable");
+    const auto bin = fs::canonical(path.data()).parent_path();
+    const auto relative = fs::path("share/irodori-ane/tools/prepare_pdd.py");
+    for (const auto & prefix : {bin, bin.parent_path()})
+        if (fs::is_regular_file(prefix / relative)) return prefix / relative;
+    throw std::runtime_error("missing conversion tools; reinstall the CLI with its share directory");
+}
+
+void install_mode(Mode mode, const fs::path & root) {
+    SetupStage stage(root);
+    const bool standard = mode == Mode::Standard;
+    const bool need_conversion = !fs::exists(root / mode_decoder(mode)) ||
+        (standard && (!fs::exists(root / "pdd2.gguf") || !fs::exists(root / "pdd2.ane")));
+    if (need_conversion) {
+        const auto script = converter();
+        if (run({"python3", "-c", "import coremltools, gguf, numpy, hashlib; assert hasattr(hashlib, 'file_digest')"},
+                false, true).code)
+            throw std::runtime_error("mode conversion requires Python 3.11+ with requirements.txt installed; activate the project venv");
+        std::vector<std::string> args = {"python3", script.string(), "--mode", mode_name(mode), "--output", root.string()};
+        if (standard && !fs::exists(root / "pdd2.gguf")) {
+            auto base = root / "v5.gguf";
+            if (!fs::exists(base)) {
+                const auto & m = model("v5");
+                const auto & file = m.files.front();
+                base = fetch_file(stage.path / "v5.gguf", file,
+                                  "https://huggingface.co/" + m.repository + "/resolve/" + m.revision + "/" + file.file);
+            }
+            args.insert(args.end(), {"--base", base.string()});
+        }
+        if (run(args, false).code) throw std::runtime_error("Core ML mode conversion failed");
+    }
+    if (!standard) install_model(root, stage, {}, "mf");
+}
+
+void test_synthesis(const fs::path & root, const std::string & key, int runs, const std::string & text,
+                    const std::string & decoder = {}, int width = 0) {
     Gguf gguf((root / (key + ".gguf")).string());
     auto kernels = select_kernels(Precision::F32);
-    Ane ane(gguf, (root / (key + ".ane")).string());
+    Ane ane(gguf, (root / (key + ".ane")).string(), decoder, width);
     Synthesizer synth(gguf, kernels, &ane);
     Request req;
     req.text = text;
@@ -176,19 +218,22 @@ void test_synthesis(const fs::path & root, const std::string & key, int runs, co
 }
 
 int setup_command(int argc, char ** argv) {
-    std::string cmd = argv[1], selected;
+    std::string cmd = argv[1], selected, decoder_path;
     fs::path from;
+    std::optional<Mode> mode;
     bool all = false;
     int runs = cmd == "bench" ? 3 : 0;
     std::string text = "おはようございます。今日はいい天気ですね。";
     for (int i = 2; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") {
-            std::cout << "usage: irodori-ane " << cmd << (cmd == "setup" ? " [--model v5-mf|v5 | --all] [--from DIR]" :
-                " [--model v5-mf|v5|pdd2|pdd4 | --all]") << (cmd == "bench" ? " [--runs N] [--text TEXT]" : "") << "\n";
+            std::cout << "usage: irodori-ane " << cmd << (cmd == "setup" ? " [--mode standard|high | --model v5-mf|v5|pdd2 | --all] [--from DIR]" :
+                " [--mode standard|high | --model v5-mf|v5|pdd2|pdd4 | --all]") << (cmd == "bench" ? " [--runs N] [--text TEXT] [--decoder DIR]" : "") << "\n";
             return 0;
         }
-        if (arg == "--model" && selected.empty() && i+1 < argc) {
+        if (arg == "--mode" && !mode && i+1 < argc) {
+            mode = parse_mode(argv[++i]);
+        } else if (arg == "--model" && selected.empty() && i+1 < argc) {
             selected = argv[++i];
             if (selected == "v5-mf") selected = "mf";
             if (selected != "mf" && selected != "v5" && selected != "pdd2" && selected != "pdd4") throw std::runtime_error("choose v5-mf, v5, pdd2 or pdd4");
@@ -201,14 +246,42 @@ int setup_command(int argc, char ** argv) {
                 throw std::runtime_error("--runs needs an integer from 1 to 100");
         } else if (cmd == "bench" && arg == "--text" && i+1 < argc) {
             text = argv[++i];
+        } else if (cmd == "bench" && arg == "--decoder" && i+1 < argc && decoder_path.empty()) {
+            decoder_path = argv[++i];
+            if (decoder_path.empty()) throw std::runtime_error("--decoder needs a Core ML bundle directory");
         } else if (cmd == "setup" && arg == "--from" && i+1 < argc && from.empty()) {
             from = argv[++i];
             if (from.empty() || !fs::is_directory(from)) throw std::runtime_error("--from needs a local directory");
         } else throw std::runtime_error("invalid argument: " + arg);
     }
     if (all && !selected.empty()) throw std::runtime_error("choose --model or --all");
-    if (cmd == "setup" && (selected == "pdd2" || selected == "pdd4"))
+    if (!decoder_path.empty() && (all || (!selected.empty() && selected != "mf" && selected != "pdd2")))
+        throw std::runtime_error("--decoder requires v5-mf or pdd2");
+    if (mode && (all || !selected.empty() || !decoder_path.empty() || !from.empty()))
+        throw std::runtime_error("--mode cannot be combined with --model, --all, --from or --decoder");
+    // --from and --all keep their existing scope of published archives.
+    if (!mode && !all && from.empty() && decoder_path.empty() &&
+        ((selected.empty() && cmd != "models") || selected == "pdd2")) mode = Mode::Standard;
+    if (!mode && selected.empty() && !decoder_path.empty()) selected = "pdd2";
+    if (!mode && cmd == "setup" && (selected == "pdd2" || selected == "pdd4"))
         throw std::runtime_error("PDD models are prepared locally; run .venv/bin/python tools/prepare_pdd.py --model " + selected);
+    if (mode || (cmd == "models" && selected.empty())) {
+        for (auto current : {Mode::Standard, Mode::High}) {
+            if (mode && *mode != current) continue;
+            auto folder = cmd == "setup" ? setup_dir() : mode_root(current);
+            if (cmd == "setup") install_mode(current, folder);
+            const bool ready = mode_ready(current, folder);
+            const auto key = mode_model(current);
+            const auto decoder = decoder_path_for(current, folder);
+            std::cout << mode_name(current) << ": " << key << " + " << decoder.filename().string()
+                      << (ready ? " ready" : " missing or incomplete") << " (" << folder.string() << ")" << std::endl;
+            if (cmd == "models") continue;
+            if (!ready) throw std::runtime_error(std::string("run irodori-ane setup --mode ") + mode_name(current));
+            test_synthesis(folder, key, runs, text, decoder.string(), mode_width(current));
+            std::cout << "OK" << std::endl;
+        }
+        if (mode) return 0;
+    }
     const auto root = setup_dir();
     if (cmd == "setup" && !from.empty()) from = fs::absolute(from);
     std::cout << "Models: " << root.string() << std::endl;
@@ -226,12 +299,12 @@ int setup_command(int argc, char ** argv) {
             try {
                 const auto path = fs::path(model_file(key));
                 const auto local_root = path.parent_path();
-                const auto decoder = key == "pdd2" ? "w384-24k.ane" : "w768-24k.ane";
+                const auto decoder = key == "pdd2" ? mode_decoder(Mode::Standard) : "w768-24k.ane";
                 if (!fs::is_regular_file(local_root / (key + ".ane") / "manifest.json") ||
-                    !fs::is_regular_file(local_root / decoder / "manifest.json"))
+                    (decoder_path.empty() && !fs::is_regular_file(local_root / decoder / "manifest.json")))
                     throw std::runtime_error("Core ML bundle missing; run .venv/bin/python tools/prepare_pdd.py --model " + key);
                 std::cout << key << " locally prepared" << std::endl;
-                if (cmd != "models") { test_synthesis(local_root, key, runs, text); std::cout << "OK" << std::endl; }
+                if (cmd != "models") { test_synthesis(local_root, key, runs, text, decoder_path); std::cout << "OK" << std::endl; }
             } catch (const std::exception & error) {
                 std::cout << key << " unavailable (" << error.what() << ")" << std::endl;
                 ok = false;
@@ -242,11 +315,12 @@ int setup_command(int argc, char ** argv) {
         const auto & file = m.files.front();
         const bool check = cmd == "doctor";
         bool ready = matches(root / (key + ".gguf"), file.size, file.sha256, check) &&
-                     valid(root / (key + ".ane"), bundle(key), check) && valid(root / "codec.ane", bundle("codec"), check);
+                     valid(root / (key + ".ane"), bundle(key), check) &&
+                     (!decoder_path.empty() || valid(root / "codec.ane", bundle("codec"), check));
         std::cout << m.name << (ready ? " installed" : " missing or incomplete") << std::endl;
         if (ready && cmd != "models") {
             std::cout << "Checking synthesis..." << std::endl;
-            test_synthesis(root, key, runs, text);
+            test_synthesis(root, key, runs, text, decoder_path);
             std::cout << "OK" << std::endl;
         }
         if (!ready) ok = false;

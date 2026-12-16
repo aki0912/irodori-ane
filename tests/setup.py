@@ -19,6 +19,13 @@ with tempfile.TemporaryDirectory() as tmp:
     target = root / "test models"
     environment = dict(os.environ, IRODORI_MODEL_DIR=str(target))
     check("models", contains="missing or incomplete", success=True)
+    check("doctor", contains="setup --mode standard")
+    check("doctor", "--mode", "high", contains="setup --mode high")
+    check("bench", "--mode", "high", "--model", "mf", contains="--mode cannot")
+    check("setup", "--mode", "high", "--all", contains="--mode cannot")
+    check("setup", "--mode", "invalid", contains="--mode must be")
+    check("worker", contains="setup --mode standard")
+    check("worker", "--mode", "high", contains="setup --mode high")
     check("doctor", "--all", contains="missing or incomplete")
     check("say", "こんにちは", "-o", "test.wav", contains="irodori-ane setup")
     check("setup", "--model", "v5", "--all", contains="choose --model or --all")
