@@ -4,7 +4,7 @@ Apple Silicon 搭載の Mac と iPhone で、日本語の文章を読み上げ�
 
 ## モードを選ぶ
 
-開発版 0.5.0 では、どちらのモードも 24 kHz のモノラル音声を生成します。
+0.5.0 では、どちらのモードも 24 kHz のモノラル音声を生成します。
 
 - **標準**（PDD2 + w384 W8A16）は速さとメモリの節約を重視します。指定を省くか、`--mode standard` を使います。
 - **高音質**（v5-mf + w768 W8A16）は登録した声の再現性を重視します。`--mode high` で選べます。
@@ -22,11 +22,11 @@ Apple Silicon 搭載の Mac と iPhone で、日本語の文章を読み上げ�
 
 ## Mac で読み上げる
 
-開発版には macOS 15 以降の Apple Silicon Mac、Xcode、CMake 3.24 以降、uv が必要です。[Homebrew 版 0.4.0](docs/cli.md#homebrew-版のインストールと更新) は従来の 48 kHz 版で、モードの切り替えには対応していません。
+macOS 15 以降の Apple Silicon Mac に対応しています。[Homebrew 版 0.5.0](docs/cli.md#homebrew-版のインストールと更新)でも標準・高音質の両モードを使えます。新しいモードの初回セットアップには Xcode が必要です。
 
-### 初回のセットアップ
+### ソースからビルドする場合
 
-リポジトリのルートで実行します。
+CMake 3.24 以降と uv を用意し、リポジトリのルートで実行します。Homebrew 版ではビルドを省き、[初回のモデル変換](docs/cli.md#モデルを準備する)に進んでください。
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
@@ -42,7 +42,7 @@ build/irodori-ane say "おはようございます。今日はいい天気です
 
 ### 高音質で読み上げる
 
-高音質モードを追加するには、初回だけ Python 環境を有効にして `setup --mode high` を実行します。高音質だけを使う場合は、上の手順の最後の 2 行を省けます。
+ソースからビルドした場合は、初回だけ Python 環境を有効にして `setup --mode high` を実行します。高音質だけを使う場合は、上の手順の最後の 2 行を省けます。
 
 ```sh
 source .venv/bin/activate
