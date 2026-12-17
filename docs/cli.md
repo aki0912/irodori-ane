@@ -1,0 +1,59 @@
+# Mac 版 CLI の使い方
+
+初回の準備と基本操作は [README](../README.md#mac-で読み上げる) にまとめています。ここでは開発版 0.5.0 のコマンドを使います。Homebrew 版 0.4.0 をお使いの方は[インストールと更新](#homebrew-版のインストールと更新)をご覧ください。
+
+## 動作を確認する
+
+| コマンド | 確認できること |
+|---|---|
+| `build/irodori-ane models` | モデルの保存先とインストール状況 |
+| `build/irodori-ane doctor` | モデルの整合性と実際に合成できるかどうか |
+| `build/irodori-ane bench` | 合成時間の中央値と、1 秒間に生成できる音声の秒数（RTFx） |
+| `build/irodori-ane --help` | コマンドとオプションの一覧 |
+
+`doctor` と `bench` は標準モードを使います。高音質モードの確認には `--mode high` を付けます。`bench` は予備合成を 1 回行い、続く 3 回の中央値を表示します。
+
+```sh
+build/irodori-ane doctor --mode high
+build/irodori-ane bench --mode high
+```
+
+必要なモデルがない場合は、画面に表示される `setup` コマンドを実行してください。`setup --all`、`doctor --all`、`bench --all` の対象は、従来の 48 kHz 版の v5-mf と v5 です。
+
+## モデルを個別に指定する
+
+従来の 48 kHz 版も使えます。モデルや復号器を個別に選ぶときは `--mode` を省きます。高音質モードの `v5-mf` と、下の 48 kHz 版では復号器が異なります。
+
+```sh
+build/irodori-ane setup --model v5-mf
+build/irodori-ane say --model v5-mf "こんにちは。" -o original.wav
+build/irodori-ane setup --model v5
+build/irodori-ane say --model v5 --voice none --voice-caption "落ち着いた低い男性の声" \
+  --instructions "ゆっくり話す" "明日の東京は晴れです。" -o forecast.wav
+```
+
+`--model pdd2` は標準モードと同じ構成です。[PDD4 の準備と FP16 版の使い方](pdd.md#macで準備する)も参照してください。
+
+## Homebrew 版のインストールと更新
+
+[Homebrew 版](https://github.com/aki0912/homebrew-tap) 0.4.0 は `v5-mf`（48 kHz）が標準です。標準モードと高音質モードを切り替えるには[開発版](../README.md#mac-で読み上げる)を使ってください。
+
+```sh
+brew install aki0912/tap/irodori-ane
+irodori-ane setup
+irodori-ane say "おはようございます。今日はいい天気ですね。"
+```
+
+### Homebrew で更新する
+
+```sh
+brew update
+brew upgrade aki0912/tap/irodori-ane
+irodori-ane setup
+```
+
+Homebrew 版 0.2.0 または 0.3.0 から 0.4.0 に更新すると、`irodori-ane setup` が `mf.ane` と `codec.ane` を新しい W8A16 版（`coreml-v4.2`、約 284 MB）へ自動で置き換えます。v5 も導入している場合は `irodori-ane setup --all`（約 524 MB）、v5 だけを使っている場合は `irodori-ane setup --model v5` を実行してください。既存の GGUF はそのまま使えます。起動中の `worker` は再起動してください。
+
+## 従来の 48 kHz 版の配布ファイル
+
+GitHub Releases の [coreml-v4.2](https://github.com/aki0912/irodori-ane/releases/tag/coreml-v4.2) で従来の 48 kHz 版の DiT と共通の復号器を配布しています。従来版のセットアップではこれらに加えて、Hugging Face から対応する [v5-mf](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF) または [v5](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF) の Q8_0 GGUF を取得します。

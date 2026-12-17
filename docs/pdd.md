@@ -93,7 +93,7 @@ PDDでは生成ステップ、復号器、出力レートが変わります。�
 
 ## 原版の irodori-cpu と比較する
 
-[Macの比較表](../README.md#mac-での合成時間)では、原版の `irodori-cpu` と、このプロジェクトでApple向けに高速化した `--cpu` を別々に掲載しています。原版が対応するのは `v5-mf` と `v5` です。PDDを `--cpu` で実行すると、従来の48 kHz復号器を使います。次の表では、同じ24 kHzの復号器を使うPyTorch版とCore ML版を比較します。
+[Macの比較表](benchmarks.md#mac-での合成時間)では、原版の `irodori-cpu` と、このプロジェクトでApple向けに高速化した `--cpu` を別々に掲載しています。原版が対応するのは `v5-mf` と `v5` です。PDDを `--cpu` で実行すると、従来の48 kHz復号器を使います。次の表では、同じ24 kHzの復号器を使うPyTorch版とCore ML版を比較します。
 
 ## Macで公式のPyTorch版とCore ML版を比較
 
