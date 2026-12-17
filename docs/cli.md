@@ -1,6 +1,6 @@
 # Mac 版 CLI の使い方
 
-初回の準備と基本操作は [README](../README.md#mac-で読み上げる) にまとめています。ここでは開発版 0.5.0 のコマンドを使います。Homebrew 版 0.4.0 をお使いの方は[インストールと更新](#homebrew-版のインストールと更新)をご覧ください。
+初回の準備と基本操作は [README](../README.md#mac-で読み上げる) にまとめています。[Homebrew 版](#homebrew-版のインストールと更新)を使う場合は、例の `build/irodori-ane` を `irodori-ane` に読み替えてください。
 
 ## 動作を確認する
 
@@ -36,23 +36,42 @@ build/irodori-ane say --model v5 --voice none --voice-caption "落ち着いた�
 
 ## Homebrew 版のインストールと更新
 
-[Homebrew 版](https://github.com/aki0912/homebrew-tap) 0.4.0 は `v5-mf`（48 kHz）が標準です。標準モードと高音質モードを切り替えるには[開発版](../README.md#mac-で読み上げる)を使ってください。
+[Homebrew 版 0.5.0](https://github.com/aki0912/homebrew-tap) は macOS 15 以降の Apple Silicon Mac に対応しています。初めて使う場合は次のコマンドでインストールします。
 
 ```sh
 brew install aki0912/tap/irodori-ane
-irodori-ane setup
-irodori-ane say "おはようございます。今日はいい天気ですね。"
 ```
 
-### Homebrew で更新する
+### 旧版から更新する場合
 
 ```sh
 brew update
 brew upgrade aki0912/tap/irodori-ane
-irodori-ane setup
+irodori-ane --version
 ```
 
-Homebrew 版 0.2.0 または 0.3.0 から 0.4.0 に更新すると、`irodori-ane setup` が `mf.ane` と `codec.ane` を新しい W8A16 版（`coreml-v4.2`、約 284 MB）へ自動で置き換えます。v5 も導入している場合は `irodori-ane setup --all`（約 524 MB）、v5 だけを使っている場合は `irodori-ane setup --model v5` を実行してください。既存の GGUF はそのまま使えます。起動中の `worker` は再起動してください。
+起動中の `worker` は再起動してください。従来の 48 kHz 版を使い続けるには、`irodori-ane say --model v5-mf "こんにちは。"` のようにモデルを指定します。
+
+### モデルを準備する
+
+新規インストールと旧版からの更新のどちらでも、新しいモードの初回セットアップには Xcode、インターネット接続と数 GB の空き容量が必要です。uv で Python 3.11 と変換用のパッケージを用意し、Mac 上でモデルを変換します。
+
+```sh
+brew install uv
+req="$(brew --prefix irodori-ane)/share/irodori-ane/requirements.txt"
+uv run --no-project --python 3.11 --with-requirements "$req" irodori-ane setup
+irodori-ane say "こんにちは。"
+```
+
+高音質モードも使う場合は、次のコマンドで追加します。
+
+```sh
+req="$(brew --prefix irodori-ane)/share/irodori-ane/requirements.txt"
+uv run --no-project --python 3.11 --with-requirements "$req" irodori-ane setup --mode high
+irodori-ane say --mode high "こんにちは。" -o high.wav
+```
+
+セットアップ後の読み上げには Python もネット接続も不要です。
 
 ## 従来の 48 kHz 版の配布ファイル
 
