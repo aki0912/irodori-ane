@@ -53,6 +53,8 @@ public:
     Dit(const Gguf & model, const Kernels & kernels, Ane * ane = nullptr);
 
     bool meanflow() const { return meanflow_; }
+    int pdd_steps() const { return pdd_steps_; }
+    bool guided() const { return !meanflow_ && !pdd_steps_; }
 
     /** A sentence's keys and values of each condition in every block, which no step changes. */
     struct Prepared {
@@ -70,7 +72,7 @@ public:
     using Block = std::function<void(int block, const std::vector<float> & x)>;
 
     /**
-     * The velocity [branches * S, 32] of x[S, 32] for each of `branches`, with the speaker's keys and values, or the
+     * The velocities [branches * S, heads * 32] (one output head per PDD step, otherwise one) of x[S, 32] for each of `branches`, with the speaker's keys and values, or the
      * noise's in their place, scaled by `scale`. `delta` is a MeanFlow step's interval.
      */
     std::vector<float> velocity(const std::vector<float> & x, int64_t frames, float t, float delta, const Prepared & p,
@@ -93,6 +95,7 @@ private:
     const Kernels & k_;
     Ane * ane_;
     bool meanflow_;
+    int pdd_steps_;
     int64_t dim_, heads_, layers_, timestep_dim_, latent_dim_;
     float eps_, theta_;
     Linears linears_;

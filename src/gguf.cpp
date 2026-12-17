@@ -196,6 +196,17 @@ Gguf::~Gguf() {
     if (map_) munmap(map_, size_);
 }
 
+int Gguf::pdd_steps() const {
+    if (!has("irodori-tts.pdd_steps")) return 0;
+    const auto n = u64("irodori-tts.pdd_steps");
+    if ((n != 2 && n != 4) || str("irodori-tts.flow") != "rf_velocity" ||
+        u64("irodori-tts.sampler.default_steps") != n || u64("irodori-tts.latent_dim") != 32 ||
+        tensor("dit.out_proj.weight").ne != std::vector<int64_t>{1280, 32 * (int64_t)n} ||
+        tensor("dit.out_proj.bias").elements() != 32 * (int64_t)n)
+        throw std::runtime_error("invalid PDD step count or output heads");
+    return (int)n;
+}
+
 std::string Gguf::sha256() const {
     const int fd = open(path_.c_str(), O_RDONLY);
     if (fd < 0) throw std::runtime_error("cannot open " + path_ + " for hashing");

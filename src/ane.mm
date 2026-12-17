@@ -1,10 +1,12 @@
 #import <CoreML/CoreML.h>
 #include "ane.h"
+#include "mode.h"
 #include "gguf.h"
 #include "stages.h"
 #include "layout.h"
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <future>
 #include <mutex>
 #include <stdexcept>
@@ -74,6 +76,9 @@ struct Graph {
 
 struct Ane::Impl {
     int tile, dim, hidden, latent_dim = 0, num_layers = 0, heads = 0;
+    int output_dim = 0;
+    MLMultiArray * decoder_length = nil;
+    Graph full_decoder;
     bool is_fused = false;
     bool is_multi = false;
     bool is_full = false;
@@ -96,6 +101,7 @@ struct Ane::Impl {
     struct FullBucket {
         int B = 0, S = 0, C = 0;
         std::string name;
+        std::mutex load_mutex;
         bool loaded = false;
         MLModelConfiguration * cfg = nil;
         Graph graph;
@@ -114,7 +120,7 @@ struct Ane::Impl {
         const float * cached_sin = nullptr;
         std::vector<std::tuple<const float *, const float *, int64_t, float>> cached_conds;
     };
-    std::vector<FullBucket> full_buckets;
+    std::deque<FullBucket> full_buckets;
     int default_full_bucket = -1;
 
     struct Bucket {
@@ -142,6 +148,9 @@ struct Ane::Impl {
     int decoder_tail = 0;  // 0: v2, 1: v3 (res2+3), 2: v4 (full stage2+3)
 
     void loadFullBucket(FullBucket & fb) {
+        // Only initialization can overlap synthesis. Each function publishes its own
+        // buffers once, then only the synthesis thread uses them.
+        std::lock_guard<std::mutex> lock(fb.load_mutex);
         if (fb.loaded) return;
         @autoreleasepool {
             const int head_dim = dim / heads;
@@ -153,7 +162,7 @@ struct Ane::Impl {
             fb.cfg = c;
             fb.graph = Graph(root_url, @"dit", c);
             fb.graph.validateInput(@"x", latent_dim, fb.B * fb.S);
-            fb.graph.validateOutput(@"v", latent_dim, fb.B * fb.S);
+            fb.graph.validateOutput(@"v", output_dim, fb.B * fb.S);
             NSError * error = nil;
             auto makeArr = [&](NSArray<NSNumber *> * shape, NSString * tag) -> MLMultiArray * {
                 MLMultiArray * a = [[MLMultiArray alloc] initWithShape:shape dataType:MLMultiArrayDataTypeFloat16 error:&error];
@@ -250,7 +259,13 @@ struct Ane::Impl {
         return best;
     }
 
-    Impl(const Gguf & model, const std::string & directory) {
+    Impl(const Gguf & model, const std::string & directory, const std::string & decoder_directory, int mode_width) {
+        const bool pdd2 = model.pdd_steps() == 2;
+        if (mode_width && (decoder_directory.empty() || mode_width != (pdd2 ? 384 : 768)))
+            throw std::runtime_error("wrong model for synthesis mode");
+        if (!decoder_directory.empty() && !pdd2 && (model.str("irodori-tts.flow") != "meanflow" ||
+            model.u64("irodori-tts.latent_dim") != 32 || model.pdd_steps()))
+            throw std::runtime_error("--decoder requires v5-mf or pdd2");
         NSURL * root = [NSURL fileURLWithPath:[NSString stringWithUTF8String:directory.c_str()] isDirectory:YES];
         root_url = root;
         NSData * data = [NSData dataWithContentsOfURL:[root URLByAppendingPathComponent:@"manifest.json"]];
@@ -275,6 +290,8 @@ struct Ane::Impl {
         dim = [m[@"dim"] intValue];
         heads = (int)model.u64("irodori-tts.dit.num_heads");
         latent_dim = (int)model.u64("irodori-tts.latent_dim");
+        output_dim = latent_dim * std::max(1, model.pdd_steps());
+        if (model.pdd_steps() && !is_full) throw std::runtime_error("PDD requires a full DiT bundle");
         num_layers = [m[@"layers"] intValue];
         hidden = (int)model.tensor("dit.blk.0.ffn_gate").ne.at(1);
         if (tile < 4 || tile > 2048 || dim != 1280) throw std::runtime_error("invalid projection dimensions");
@@ -341,13 +358,55 @@ struct Ane::Impl {
             provider = [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{@"x": input} error:&error];
             if (!provider) throw failure(@"Core ML provider", error);
         }
-        loadDecoder(model, root);
+        if (decoder_directory.empty()) {
+            loadDecoder(model, root);
+        } else {
+            loadDistilledDecoder([NSURL fileURLWithPath:@(decoder_directory.c_str()) isDirectory:YES],
+                                 mode_width ? mode_width : (pdd2 ? 384 : 0), mode_width != 0);
+        }
         const std::string actualSha = shaFuture.get();
         if (![expectedSha isEqual:[NSString stringWithUTF8String:actualSha.c_str()]])
             throw std::runtime_error("Core ML manifest does not match GGUF");
     }
 
+    void loadDistilledDecoder(NSURL * folder, int expected_width, bool require_int8 = false) {
+        NSData * data = [NSData dataWithContentsOfURL:[folder URLByAppendingPathComponent:@"manifest.json"]];
+        if (!data) throw std::runtime_error("missing " + std::string(folder.lastPathComponent.UTF8String) + "/manifest.json");
+        NSDictionary * m = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![m isKindOfClass:NSDictionary.class] || ![m[@"type"] isEqual:@"distilled_codec"] ||
+            ![m[@"version"] isEqual:@1] || (![m[@"width"] isEqual:@384] && ![m[@"width"] isEqual:@768]) ||
+            (expected_width && ![m[@"width"] isEqual:@(expected_width)]) ||
+            (![m[@"weight_precision"] isEqual:@"fp16"] && ![m[@"weight_precision"] isEqual:@"int8"]) ||
+            ![m[@"sample_rate"] isEqual:@24000] || ![m[@"hop"] isEqual:@960] ||
+            ![m[@"halo"] isEqual:@8] || ![m[@"tile"] isKindOfClass:NSNumber.class] ||
+            ![m[@"model"] isEqual:@"decoder.mlmodelc"] ||
+            ![m[@"full_model"] isEqual:@"decoder_full.mlmodelc"])
+            throw std::runtime_error("invalid distilled codec manifest");
+        is_decoder_int8_weights = [m[@"weight_precision"] isEqual:@"int8"];
+        if (require_int8 && !is_decoder_int8_weights) throw std::runtime_error("mode requires a W8A16 decoder");
+        const int size = [m[@"tile"] intValue];
+        if (size <= 16 || size > 128) throw std::runtime_error("invalid distilled codec tile");
+        Graph graph(folder, @"decoder", 32, 1, size, config, 960);
+        full_decoder = Graph(folder, @"decoder_full", 32, 1, size, config, 960);
+        auto length = graph.model.modelDescription.inputDescriptionsByName[@"length"].multiArrayConstraint;
+        if (!length || length.dataType != MLMultiArrayDataTypeInt32 || ![length.shape isEqual:@[@1]])
+            throw std::runtime_error("invalid distilled codec length input");
+        NSError * error = nil;
+        decoder_length = [[MLMultiArray alloc] initWithShape:@[@1] dataType:MLMultiArrayDataTypeInt32 error:&error];
+        if (!decoder_length) throw failure(@"decoder length", error);
+        auto array = [[MLMultiArray alloc] initWithShape:@[@1, @32, @1, @(size)] dataType:MLMultiArrayDataTypeFloat16 error:&error];
+        if (!array) throw failure(@"decoder input", error);
+        auto source = [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{@"x": array, @"length": decoder_length} error:&error];
+        if (!source) throw failure(@"decoder provider", error);
+        decoder.push_back({size, 8, 960, 32, 1, graph, array, source});
+    }
+
     void loadDecoder(const Gguf & model, NSURL * root) {
+        if (const int steps = model.pdd_steps()) {
+            int width = steps == 2 ? 384 : 768;
+            NSString * name = steps == 2 ? @(mode_decoder(Mode::Standard)) : @"w768-24k.ane";
+            return loadDistilledDecoder([root.URLByDeletingLastPathComponent URLByAppendingPathComponent:name isDirectory:YES], width, steps == 2);
+        }
         NSURL * folder = [root.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"codec.ane" isDirectory:YES];
         if (![NSFileManager.defaultManager fileExistsAtPath:folder.path]) return;
         NSData * manifest = [NSData dataWithContentsOfURL:[folder URLByAppendingPathComponent:@"manifest.json"]];
@@ -455,8 +514,8 @@ struct Ane::Impl {
     }
 };
 
-Ane::Ane(const Gguf & model, const std::string & directory) {
-    @autoreleasepool { impl_ = std::make_unique<Impl>(model, directory); }
+Ane::Ane(const Gguf & model, const std::string & directory, const std::string & decoder_directory, int mode_width) {
+    @autoreleasepool { impl_ = std::make_unique<Impl>(model, directory, decoder_directory, mode_width); }
 }
 Ane::~Ane() = default;
 uint64_t Ane::predictions() const { return impl_->predictions; }
@@ -485,12 +544,25 @@ std::string Ane::plan() const {
         }
     }
     for (const auto & d : impl_->decoder) preferred += d.graph.countANE(impl_->config, total);
+    if (distilled()) preferred += impl_->full_decoder.countANE(impl_->config, total);
     if (total == 0) throw std::runtime_error("MLComputePlan reported no convolution operations");
     return "MLComputePlan conv preferred ANE " + std::to_string(preferred) + "/" + std::to_string(total);
 }
 
 bool Ane::fused() const { return impl_->is_fused; }
 bool Ane::full_dit() const { return impl_->is_full; }
+void Ane::preload_dit(int max_branches, const std::function<bool()> & should_cancel) {
+    // Load the other branches of the default length first, then common article
+    // lengths, leaving wide conditioning and long-form functions for last.
+    for (int priority = 0; priority < 4; ++priority) {
+        for (auto & fb : impl_->full_buckets) {
+            const int rank = fb.C > 64 ? 3 : fb.S == impl_->tile ? 0 : fb.S > impl_->tile ? 1 : 2;
+            if (rank != priority || fb.B > max_branches) continue;
+            if (should_cancel()) return;
+            impl_->loadFullBucket(fb);
+        }
+    }
+}
 bool Ane::int8_weights() const { return impl_->is_int8_weights; }
 bool Ane::decoder_int8_weights() const { return impl_->is_decoder_int8_weights; }
 
@@ -524,7 +596,8 @@ bool Ane::full_step(const float * x_in, int64_t frames, int64_t latent_dim, int6
         br += chosenB;
     }
 
-    v_out.resize((size_t)(nb * frames * latent_dim));
+    const int output_dim = impl_->output_dim;
+    v_out.resize((size_t)(nb * frames * output_dim));
     const int half_dim = head_dim / 2;
     for (const auto & ch : plan_chunks) {
         auto & fb = impl_->full_buckets[ch.bucket_idx];
@@ -673,23 +746,23 @@ bool Ane::full_step(const float * x_in, int64_t frames, int64_t latent_dim, int6
             MLMultiArray * v_arr = [result featureValueForName:@"v"].multiArrayValue;
             if (!v_arr) throw failure(fb.graph.url.lastPathComponent, error);
             impl_->predictions++;
-            float * outBase = v_out.data() + (size_t)(br0 * frames * latent_dim);
+            float * outBase = v_out.data() + (size_t)(br0 * frames * output_dim);
             [v_arr getBytesWithHandler:^(const void * bytes, NSInteger) {
                 auto src = static_cast<const __fp16 *>(bytes);
                 const int dc = v_arr.strides[1].intValue, dr = v_arr.strides[3].intValue;
                 for (int bi = 0; bi < B; ++bi) {
-                    float * dst_b = outBase + (size_t)(bi * frames * latent_dim);
+                    float * dst_b = outBase + (size_t)(bi * frames * output_dim);
                     for (int f = 0; f < (int)frames; ++f) {
-                        float * dst_f = dst_b + (size_t)(f * latent_dim);
+                        float * dst_f = dst_b + (size_t)(f * output_dim);
                         const int col = (bi * S + f) * dr;
-                        for (int d = 0; d < (int)latent_dim; ++d) dst_f[d] = static_cast<float>(src[d * dc + col]);
+                        for (int d = 0; d < (int)output_dim; ++d) dst_f[d] = static_cast<float>(src[d * dc + col]);
                     }
                 }
             }];
         }
     }
     const double rows_all = (double)(nb * frames);
-    count_macs(rows_all * latent_dim * dim * 2.0 +
+    count_macs(rows_all * (latent_dim + output_dim) * dim +
                (double)layers * rows_all * (5.0 * dim * dim + 3.0 * dim * impl_->hidden));
     return true;
 }
@@ -847,6 +920,8 @@ Ane::DecoderTile Ane::decoder_tile(std::size_t index) const {
     return {d.tile, d.halo};
 }
 
+bool Ane::distilled() const { return impl_->decoder_length != nil; }
+
 int Ane::decoder_tail_mode() const { return impl_->decoder_tail; }
 
 int64_t Ane::DecoderSlice::contiguous(int64_t count) const {
@@ -864,17 +939,21 @@ void copy_rows(const __fp16 * src, int64_t step, __fp16 * dst, int64_t stride, i
 }
 }
 
-void Ane::decode_tile(std::size_t index, DecoderInput x, int64_t skip, int64_t rows, DecoderOutput y) {
+void Ane::decode_tile(std::size_t index, DecoderInput x, int64_t skip, int64_t rows, DecoderOutput y, int valid_frames) {
     const auto & d = impl_->decoder.at(index);
     if (skip < 0 || rows < 0 || skip > d.tile || rows > d.tile - skip)
         throw std::out_of_range("invalid decoder tile interval");
+    if (distilled()) {
+        if (valid_frames < skip + rows || valid_frames > d.tile) throw std::out_of_range("invalid decoder length");
+        impl_->decoder_length[0] = @(valid_frames);
+    } else valid_frames = d.tile;
     const int inputs = d.inputs, outputs = d.outputs;
     @autoreleasepool {
         const int tile = d.tile;
         [d.input getMutableBytesWithHandler:^(void * bytes, NSInteger, NSArray<NSNumber *> * strides) {
             const int dc = strides[1].intValue, dr = strides[3].intValue;
             if (auto input = std::get_if<const float *>(&x)) {
-                pack_tile(*input, static_cast<__fp16 *>(bytes), tile, inputs, tile, dc, dr);
+                pack_tile(*input, static_cast<__fp16 *>(bytes), valid_frames, inputs, tile, dc, dr);
             } else {
                 const auto slice = std::get<DecoderSlice>(x);
                 const auto left = slice.contiguous(tile);
@@ -887,9 +966,10 @@ void Ane::decode_tile(std::size_t index, DecoderInput x, int64_t skip, int64_t r
             }
         }];
         NSError * error = nil;
-        auto result = [d.graph.model predictionFromFeatures:d.provider error:&error];
+        const auto & graph = distilled() && valid_frames == tile ? impl_->full_decoder : d.graph;
+        auto result = [graph.model predictionFromFeatures:d.provider error:&error];
         MLMultiArray * output = [result featureValueForName:@"y"].multiArrayValue;
-        if (!output) throw failure(d.graph.url.lastPathComponent, error);
+        if (!output) throw failure(graph.url.lastPathComponent, error);
         impl_->predictions++;
         [output getBytesWithHandler:^(const void * bytes, NSInteger) {
             const int dc = output.strides[1].intValue, dr = output.strides[3].intValue;

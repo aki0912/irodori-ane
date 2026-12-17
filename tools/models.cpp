@@ -209,8 +209,52 @@ fs::path fetch_file(const fs::path & path, const CatalogFile & file, const std::
     return path;
 }
 
+Mode parse_mode(const std::string & value) {
+    if (value == "standard") return Mode::Standard;
+    if (value == "high") return Mode::High;
+    throw std::runtime_error("--mode must be standard or high");
+}
+
+const char * mode_name(Mode mode) { return mode == Mode::High ? "high" : "standard"; }
+
+fs::path mode_root(Mode mode) {
+    const auto root = setup_dir();
+    const auto file = std::string(mode_model(mode)) + ".gguf";
+    if (environment("IRODORI_MODEL_DIR").empty() && !fs::exists(root / file) && fs::is_regular_file(fs::path("models") / file))
+        return "models";
+    return root;
+}
+
+fs::path decoder_path_for(Mode mode, const fs::path & root) {
+    const auto path = root / mode_decoder(mode);
+    // A local conversion may accompany an already installed v5-mf.
+    if (mode == Mode::High && environment("IRODORI_MODEL_DIR").empty() && !fs::exists(path))
+        return fs::path("models") / mode_decoder(mode);
+    return path;
+}
+
+bool mode_ready(Mode mode, const fs::path & root) {
+    const std::string key = mode_model(mode);
+    const auto decoder = decoder_path_for(mode, root);
+    return fs::is_regular_file(root / (key + ".gguf")) &&
+           fs::is_regular_file(root / (key + ".ane") / "manifest.json") &&
+           fs::is_regular_file(decoder / "manifest.json") &&
+           fs::is_directory(decoder / "decoder.mlmodelc") && fs::is_directory(decoder / "decoder_full.mlmodelc");
+}
+
 std::string model_file(const std::string & argument, bool require_ane) {
     if (argument.size() > 5 && argument.compare(argument.size() - 5, 5, ".gguf") == 0) return argument;
+    std::string local = argument;
+    if (local == "irodori-tts-v5-pdd2") local = "pdd2";
+    if (local == "irodori-tts-v5-pdd4") local = "pdd4";
+    if (local == "pdd2" || local == "pdd4") {
+        const auto installed = setup_dir() / (local + ".gguf");
+        const bool explicit_dir = !environment("IRODORI_MODEL_DIR").empty();
+        const auto path = explicit_dir || fs::is_regular_file(installed) ? installed : fs::path("models") / (local + ".gguf");
+        if (!fs::is_regular_file(path))
+            throw std::runtime_error("missing " + local + "; run " + (local == "pdd2" ? "irodori-ane setup or " : "") + ".venv/bin/python tools/prepare_pdd.py --model " + local);
+        return path.string();
+    }
     const auto c = choose(argument);
     if (c.file->type == "q8_0") {
         const std::string key = c.model->name == "irodori-tts-v5-mf" ? "mf" : "v5";

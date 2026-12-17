@@ -1,5 +1,7 @@
 """Check CLI input validation, with optional real synthesis and silent playback checks."""
 import argparse
+import base64
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -18,6 +20,17 @@ def check(binary, synthesize):
         return result
 
     assert "stdin" in run("--help").stdout
+    for n in ("0", "-1", "101", "2.5", "3x"):
+        result = subprocess.run([str(binary), "bench", "--runs", n], text=True, capture_output=True)
+        assert result.returncode != 0 and "--runs" in result.stderr, result
+    run("--cpu", "--decoder", "unused.ane", "x", error="--decoder requires Core ML")
+    run("--decoder", "", "x", error="--decoder needs")
+    for arg in (["--all"], ["--model", "pdd4"], ["--model", "v5"]):
+        result = subprocess.run([str(binary), "bench", *arg, "--decoder", "unused.ane"], text=True, capture_output=True)
+        assert result.returncode != 0 and "--decoder requires v5-mf" in result.stderr, result
+    run("--mode", "unknown", "x", error="--mode must be")
+    for args in (["--cpu"], ["--model", "mf"], ["--decoder", "x"], ["--ane", "x"]):
+        run("--mode", "high", *args, "x", error="--mode cannot")
     run(error="text is empty")
     run("--text", " \n\t", error="text is empty")
     run("--text", "one", "--text", "two", error="choose one text input")
@@ -29,22 +42,55 @@ def check(binary, synthesize):
     with tempfile.TemporaryDirectory(prefix="irodori-cli-") as temporary:
         root = Path(temporary)
         run("--file", root / "missing.txt", error="cannot read text file")
+        missing_env = dict(os.environ, IRODORI_MODEL_DIR=str(root))
+        for name in ("pdd2", "pdd4"):
+            run(name, "こんにちは。", env=missing_env, error="tools/prepare_pdd.py")
+            run("--model", name, "こんにちは。", env=missing_env, error="tools/prepare_pdd.py")
+            worker = subprocess.run([str(binary), "worker", "--model", name],
+                                    text=True, capture_output=True, env=missing_env, timeout=30)
+            assert worker.returncode != 0 and "tools/prepare_pdd.py" in worker.stdout, worker
+            for command in ("bench", "doctor"):
+                result = subprocess.run([str(binary), command, "--model", name],
+                                        text=True, capture_output=True, env=missing_env, timeout=30)
+                expected = "setup --mode standard" if name == "pdd2" else "tools/prepare_pdd.py"
+                assert result.returncode != 0 and expected in result.stdout + result.stderr, result
         if synthesize:
             text = "こんにちは。"
             source = root / "text.txt"
             source.write_text("\ufeff" + text, encoding="utf-8")
             wavs = [root / f"sample-{i}.wav" for i in range(5)]
             shared = ["--seed", "42", "--threads", "2"]
-            run("irodori-tts-v5-mf", "--text", text, "-o", wavs[0], *shared)
+            run("--model", "pdd2", "--decoder", "models/w384-24k-w8a16.ane", "--text", text, "-o", wavs[0], *shared)
             run(text, "-o", wavs[1], *shared)
-            run("--model", "mf", "--file", source, "--output", wavs[2], *shared)
+            run("--mode", "standard", "--file", source, "--output", wavs[2], *shared)
             run("-o", wavs[3], *shared, text=text)
             run("--file", "-", "-o", wavs[4], *shared, text=text)
             reference = wavs[0].read_bytes()
             assert all(path.read_bytes() == reference for path in wavs)
             with wave.open(str(wavs[0])) as wav:
-                assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, 48000)
+                assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, 24000)
                 assert wav.getnframes() > 4800
+
+            high, explicit = root / "high.wav", root / "explicit.wav"
+            run("--mode", "high", text, "-o", high, *shared)
+            run("--model", "v5-mf", "--decoder", "models/w768-24k-w8a16.ane", text, "-o", explicit, *shared)
+            assert high.read_bytes() == explicit.read_bytes() != reference
+            with wave.open(str(high)) as wav:
+                assert wav.getframerate() == 24000
+            run("v5-mf", text, "-o", explicit, *shared)
+            with wave.open(str(explicit)) as wav:
+                assert wav.getframerate() == 48000
+
+            for mode_args, expected in (([], wavs[0]), (["--mode", "high"], high)):
+                request = dict(id="mode", type="synthesize", text=text, voice="none", seed=42)
+                result = subprocess.run([binary, "worker", *mode_args, "--threads", "2"],
+                                        input=json.dumps(request) + "\n", text=True,
+                                        capture_output=True, timeout=180, check=True)
+                ready, *chunks, end = [json.loads(row) for row in result.stdout.splitlines()]
+                assert ready["model"]["sample_rate"] == 24000 and end["type"] == "end"
+                pcm = b"".join(base64.b64decode(c["pcm"], validate=True) for c in chunks)
+                with wave.open(str(expected)) as wav:
+                    assert pcm == wav.readframes(wav.getnframes())
 
             # Replace the player with a capture script so this test makes no sound.
             commands = root / "bin"
@@ -68,6 +114,6 @@ def check(binary, synthesize):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("build/irodori-ane"))
-    parser.add_argument("--synthesis", action="store_true", help="also use the installed v5-mf model")
+    parser.add_argument("--synthesis", action="store_true", help="also synthesize both modes and legacy v5-mf")
     args = parser.parse_args()
     check(args.binary.resolve(), args.synthesis)

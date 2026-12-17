@@ -43,7 +43,7 @@ double shortest_decimal(float v) {
 
 Sampler::Sampler(Dit & dit, const Gguf & m) : dit_(dit) {
     default_steps_ = (int) m.u64("irodori-tts.sampler.default_steps");
-    if (dit.meanflow()) return;
+    if (!dit.guided()) return;
     const std::string p = "irodori-tts.sampler.";
     auto f32 = [&](const std::string & key) { return (float) m.f64(key); };
     guidance_.text = f32(p + "cfg_text");
@@ -166,6 +166,14 @@ Guidance Sampler::check(const Guidance & g, int steps, Present present) const {
 }
 
 std::vector<float> Sampler::schedule(int steps, float sway) const {
+    if (dit_.pdd_steps()) {
+        if (steps != dit_.pdd_steps()) throw RequestError("invalid_argument", "PDD requires its trained step count", "steps");
+        // Subsample the training grid cos(k*pi/256), with exact endpoints.
+        std::vector<float> times(steps + 1);
+        times[0] = 1;
+        for (int i = 1; i < steps; ++i) times[i] = (float)std::cos(i * 1.5707963267948966 / steps);
+        return times;
+    }
     if (dit_.meanflow()) return linspace(1.0f, 0.0f, (int64_t) steps + 1);
     // Sway Sampling (F5-TTS) as the runtime bends the linear schedule, in float32; RF then starts just short of pure noise.
     std::vector<float> t = linspace(0.0f, 1.0f, (int64_t) steps + 1);
@@ -192,7 +200,7 @@ float Sampler::tag_coefficient(const Guidance & g, float t) {
 std::vector<Branch> Sampler::branches(int step, float t, const Guidance & g, bool tags, std::vector<float> * scales) const {
     std::vector<Branch> out(1);
     if (scales) scales->clear();
-    if (dit_.meanflow()) return out;
+    if (!dit_.guided()) return out;
     enum class Condition { Text, Speaker, Caption, Style, Tag };
     struct Guide {
         Condition condition;
@@ -255,6 +263,16 @@ std::vector<float> Sampler::velocity(const Dit::Prepared & p, const std::vector<
     std::vector<float> scales;
     const std::vector<Branch> b = branches(step, t, g, tags, &scales);
     std::vector<float> v = dit_.velocity(x, frames, t, t - t_next, p, b, speaker_scale(g, times, step));
+    if (const int heads = dit_.pdd_steps()) {
+        // The trained head for step i occupies channels [32*i, 32*(i+1)) of every frame.
+        if (step < 0 || step >= heads || v.size() != x.size() * heads)
+            throw std::logic_error("invalid PDD velocity shape or step");
+        for (int64_t f = 0; f < frames; ++f) {
+            const auto offset = (f * heads + step) * 32;
+            if (offset != f * 32) std::copy_n(v.data() + offset, 32, v.data() + f * 32);
+        }
+        v.resize(x.size());
+    }
     if (out) *out = v;
     const size_t n = x.size();
     if (b.size() > 1) {

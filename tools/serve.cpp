@@ -1,7 +1,7 @@
 // Modified for irodori-ane. See NOTICE.
 // The commands worker and say.
 //
-//   irodori-ane worker MODEL [--add-voice NAME=FILE]... [--threads N] [--precision f32|bf16|int8] [request options]
+//   irodori-ane worker [MODEL] [--add-voice NAME=FILE]... [--threads N] [--precision f32|bf16|int8] [request options]
 //   irodori-ane say [MODEL] [TEXT | --text TEXT | --file FILE] [-o OUT.wav] [--model NAME] [request options]
 //
 // The worker reads JSON Lines on stdin and answers on stdout as speech.cpp's `speech worker` does for synthesis: a
@@ -21,6 +21,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
@@ -39,8 +40,6 @@ namespace irodori {
 
 namespace {
 
-constexpr size_t kChunkSamples = 48000;
-
 std::vector<int16_t> pcm16(const std::vector<float> & samples) {
     std::vector<int16_t> out(samples.size());
     for (size_t i = 0; i < samples.size(); i++) out[i] = (int16_t) std::lround(std::max(-1.0f, std::min(1.0f, samples[i])) * 32767.0f);
@@ -52,7 +51,8 @@ struct CommandLine {
     std::string model, text, out, voice;
     std::map<std::string, std::string> voices;
     std::vector<std::pair<std::string, std::string>> flags;  // option name, its text ("" for a boolean alone)
-    std::string ane;
+    std::string ane, decoder;
+    std::optional<Mode> mode;
     bool cpu = false;
     int threads = 0;
     Precision precision = Precision::F32;
@@ -60,9 +60,8 @@ struct CommandLine {
 
 CommandLine parse(int argc, char ** argv) {
     const bool speaking = std::string(argv[1]) == "say";
-    if (!speaking && argc < 3) throw std::runtime_error("usage: irodori-ane worker MODEL [options]");
     CommandLine o;
-    o.model = "irodori-tts-v5-mf";
+    o.model = mode_model(Mode::Standard);
     bool model_set = false, text_set = false;
     std::string input_file;
     auto set_text = [&](const std::string & text) {
@@ -71,7 +70,7 @@ CommandLine parse(int argc, char ** argv) {
         o.text = text;
     };
     int at = 2;
-    if (!speaking) {
+    if (!speaking && at < argc && argv[at][0] != '-') {
         o.model = argv[at++];
         model_set = true;
     }
@@ -88,7 +87,10 @@ CommandLine parse(int argc, char ** argv) {
             if (i + 1 >= argc) throw std::runtime_error(a + " needs a value");
             return argv[++i];
         };
-        if (a == "--model" && speaking) {
+        if (a == "--mode") {
+            if (o.mode) throw std::runtime_error("give --mode once");
+            o.mode = parse_mode(value());
+        } else if (a == "--model") {
             if (model_set) throw std::runtime_error("give the model once");
             o.model = value();
             if (o.model.empty()) throw std::runtime_error("--model needs a model name or GGUF file");
@@ -104,6 +106,10 @@ CommandLine parse(int argc, char ** argv) {
             o.voices[v.substr(0, eq)] = v.substr(eq + 1);
         } else if (a == "--ane") {
             o.ane = value();
+        } else if (a == "--decoder") {
+            if (!o.decoder.empty()) throw std::runtime_error("give --decoder once");
+            o.decoder = value();
+            if (o.decoder.empty()) throw std::runtime_error("--decoder needs a Core ML bundle directory");
         } else if (a == "--cpu" && !has_inline) {
             o.cpu = true;
         } else if (a == "--threads") {
@@ -127,7 +133,7 @@ CommandLine parse(int argc, char ** argv) {
             const bool next_is_value = has_inline || (i + 1 < argc && std::strncmp(argv[i + 1], "--", 2) != 0);
             o.flags.push_back({name, next_is_value ? value() : ""});
         } else if (speaking && !a.empty() && a[0] != '-') {
-            const bool named_model = a == "v5" || a == "v5-mf" || a == "mf" ||
+            const bool named_model = a == "v5" || a == "v5-mf" || a == "mf" || a == "pdd2" || a == "pdd4" ||
                 a.rfind("irodori-tts-v5", 0) == 0 ||
                 (a.size() >= 5 && a.compare(a.size() - 5, 5, ".gguf") == 0);
             if (i == 2 && named_model && !model_set) {
@@ -138,6 +144,10 @@ CommandLine parse(int argc, char ** argv) {
             throw std::runtime_error("unknown argument " + a);
         }
     }
+    if (o.mode && (model_set || o.cpu || !o.decoder.empty() || !o.ane.empty()))
+        throw std::runtime_error("--mode cannot be combined with --model, --decoder, --ane or --cpu");
+    if (!model_set && !o.cpu && o.decoder.empty() && o.ane.empty() && !o.mode) o.mode = Mode::Standard;
+    if (o.mode) o.model = mode_model(*o.mode);
     if (speaking) {
         constexpr size_t max_text_bytes = 1024 * 1024;
         auto read_text = [&](std::istream & stream) {
@@ -244,8 +254,9 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
             const Request r = options.request(std::get<std::string>(*text), values, drawn);
             const Synthesizer::Result result = synth.synthesize(r, found->second);
             const std::vector<int16_t> pcm = pcm16(result.samples);
-            for (size_t at = 0, seq = 0; at < pcm.size(); at += kChunkSamples, seq++) {
-                const size_t n = std::min(kChunkSamples, pcm.size() - at);
+            const size_t chunk_samples = (size_t)synth.sample_rate();
+            for (size_t at = 0, seq = 0; at < pcm.size(); at += chunk_samples, seq++) {
+                const size_t n = std::min(chunk_samples, pcm.size() - at);
                 say("{\"type\":\"chunk\",\"id\":" + json_string(id) + ",\"seq\":" + std::to_string(seq) + ",\"pcm\":\"" +
                     base64(reinterpret_cast<const uint8_t *>(pcm.data() + at), n * 2) + "\"}");
             }
@@ -302,25 +313,37 @@ int say_command(const CommandLine & o, Synthesizer & synth, const Options & opti
 int serve(int argc, char ** argv) {
     const std::string command = argv[1];
     try {
-        if (command == "say" && argc == 3 && (std::string(argv[2]) == "--help" || std::string(argv[2]) == "-h")) {
-            std::puts("usage: irodori-ane say [MODEL] [TEXT | --text TEXT | --file FILE] [--model v5-mf|v5] [-o FILE.wav]\n"
+        if (argc == 3 && (std::string(argv[2]) == "--help" || std::string(argv[2]) == "-h")) {
+            std::puts("usage: irodori-ane say [TEXT | --text TEXT | --file FILE] [--mode standard|high | --model MODEL] [-o FILE.wav]\n"
+                      "       irodori-ane worker [MODEL | --mode standard|high] [--add-voice NAME=FILE]\n"
                       "Without text, reads UTF-8 from stdin. Without -o, plays audio with afplay.\n"
-                      "The default model is v5-mf. --file - also reads stdin. Other synthesis options are unchanged.");
+                      "For v5-mf and pdd2, --decoder DIR selects a distilled 24 kHz Core ML decoder (w384 only for pdd2).\n"
+                      "Default: PDD2 + w384 W8A16. Use --mode high for v5-mf + w768 W8A16. --file - also reads stdin. Other synthesis options are unchanged.");
             return 0;
         }
-        const CommandLine o = parse(argc, argv);
+        CommandLine o = parse(argc, argv);
         if (o.threads > 0) set_threads(o.threads);
         const char * why = nullptr;
         const Kernels kernels = select_kernels(o.precision, &why);
         std::fprintf(stderr, "kernels: %s (%s), %s, %d threads\n", kernels.name, why, precision_name(kernels.precision), threads());
+        if (o.cpu && !o.decoder.empty()) throw std::runtime_error("--decoder requires Core ML");
         if (o.cpu && !o.ane.empty()) throw std::runtime_error("--cpu and --ane are mutually exclusive");
         if (!o.cpu && o.precision != Precision::F32) throw std::runtime_error("bf16 and int8 require --cpu");
-        const std::string path = model_file(o.model, !o.cpu && o.ane.empty());
+        std::string path;
+        if (o.mode) {
+            auto root = mode_root(*o.mode);
+            path = (root / (o.model + ".gguf")).string();
+            if (!mode_ready(*o.mode, root))
+                throw std::runtime_error(std::string("missing mode assets; run irodori-ane setup --mode ") + mode_name(*o.mode));
+            o.decoder = decoder_path_for(*o.mode, root).string();
+        } else {
+            path = model_file(o.model, !o.cpu && o.ane.empty());
+        }
         const Gguf model(path);
         std::unique_ptr<Ane> ane;
         if (!o.cpu) {
             const std::string dir = o.ane.empty() ? std::filesystem::path(path).replace_extension(".ane").string() : o.ane;
-            ane = std::make_unique<Ane>(model, dir);
+            ane = std::make_unique<Ane>(model, dir, o.decoder, o.mode ? mode_width(*o.mode) : 0);
             std::fprintf(stderr, "Core ML CPU+ANE, tile %d\n", ane->tile());
         }
         Synthesizer synth(model, kernels, ane.get());

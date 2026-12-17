@@ -141,8 +141,9 @@ def full_dit_program(tensors, layers, dim, heads, latent_dim, eps, B, S, C, quan
     in_w = weight(tensors, "dit.in_proj.weight", (dim, latent_dim))
     in_b = vector_fp16(tensors, "dit.in_proj.bias", dim)
     out_n = vector_fp16(tensors, "dit.out_norm", dim).reshape(1, dim, 1, 1)
-    out_w = weight(tensors, "dit.out_proj.weight", (latent_dim, dim))
-    out_b = vector_fp16(tensors, "dit.out_proj.bias", latent_dim)
+    output_dim = int(tensors["dit.out_proj.weight"].shape[1])
+    out_w = weight(tensors, "dit.out_proj.weight", (output_dim, dim))
+    out_b = vector_fp16(tensors, "dit.out_proj.bias", output_dim)
     ws = []
     for bi in range(layers):
         p = f"dit.blk.{bi}."
@@ -238,7 +239,11 @@ def export_full(source, destination, weights="int8"):
     heads = int(reader.fields["irodori-tts.dit.num_heads"].contents())
     eps = float(reader.fields["irodori-tts.norm_eps"].contents())
     latent_dim = int(reader.fields["irodori-tts.latent_dim"].contents())
-    if flow == "meanflow":
+    pdd = reader.fields.get("irodori-tts.pdd_steps")
+    steps = int(pdd.contents()) if pdd else 1
+    if steps not in (1, 2, 4) or int(tensors["dit.out_proj.weight"].shape[1]) != latent_dim * steps:
+        raise ValueError("unexpected DiT output head count")
+    if flow == "meanflow" or pdd:
         specs = [(1, 64, 64), (1, 128, 64), (1, 256, 64), (1, 256, 256), (1, 512, 256)]
         default_spec = (1, 128, 64)
     else:
@@ -334,6 +339,8 @@ def program(tensors, block, dim, tile, kind):
 def export(source, destination, tile, fused=False, tiles=None):
     reader = gguf.GGUFReader(str(source))
     flow = reader.fields["irodori-tts.flow"].contents()
+    if "irodori-tts.pdd_steps" in reader.fields:
+        raise ValueError("PDD requires the default full DiT export")
     if tiles is not None:
         tile_list = sorted(set(tiles))
         if not tile_list or any(not (4 <= t <= 2048) for t in tile_list):

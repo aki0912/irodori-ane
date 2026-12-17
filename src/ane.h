@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <variant>
@@ -16,15 +17,19 @@ struct Qkvg {
 
 class Ane {
 public:
-    Ane(const Gguf & model, const std::string & directory);
+    // An optional v5-mf or PDD2 decoder bundle replaces only the waveform decoder.
+    Ane(const Gguf & model, const std::string & directory, const std::string & decoder_directory = {},
+        int mode_width = 0);
     ~Ane();
 
     Qkvg qkvg(int block, const std::vector<float> & x);
     std::vector<float> ffn(int block, const std::vector<float> & x);
     bool fused() const;
     bool full_dit() const;
+    void preload_dit(int max_branches, const std::function<bool()> & should_cancel);
     bool int8_weights() const;
     bool decoder_int8_weights() const;
+    bool distilled() const;
     struct FullCond {
         const float * k;  // [tokens, dim] for one block
         const float * v;  // [tokens, dim] for one block
@@ -61,7 +66,7 @@ public:
     };
     using DecoderInput = std::variant<const float *, DecoderSlice>;
     using DecoderOutput = std::variant<float *, DecoderSlice>;
-    void decode_tile(std::size_t index, DecoderInput x, int64_t skip, int64_t count, DecoderOutput y);
+    void decode_tile(std::size_t index, DecoderInput x, int64_t skip, int64_t count, DecoderOutput y, int valid_frames = 0);
     bool decode_stage(std::size_t index, const float * x, int64_t rows, int64_t channels_in, int64_t channels_out,
                        int64_t rate, float * y);
     int tile() const;

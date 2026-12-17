@@ -1,6 +1,7 @@
 // Modified for irodori-ane. See NOTICE.
 #pragma once
 
+#include "mode.h"
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -20,6 +21,12 @@ struct CatalogModel {
 };
 
 const std::vector<CatalogModel> & catalog();
+
+Mode parse_mode(const std::string & value);
+const char * mode_name(Mode mode);
+std::filesystem::path mode_root(Mode mode);
+std::filesystem::path decoder_path_for(Mode mode, const std::filesystem::path & root);
+bool mode_ready(Mode mode, const std::filesystem::path & root);
 
 // A model file's path: `argument` itself when it names a .gguf file, or the file of a catalog name NAME[:TYPE],
 // fetched first unless it is in the model folder.

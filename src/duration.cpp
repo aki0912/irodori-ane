@@ -44,7 +44,7 @@ float softplus(float v) { return v > 20.0f ? v : std::log1p(std::exp(v)); }
 
 }  // namespace
 
-Duration::Duration(const Gguf & model, const Kernels & kernels) : m_(model), linears_(model, kernels, Precision::F32) {
+Duration::Duration(const Gguf & model, const Kernels & kernels, bool distilled) : m_(model), linears_(model, kernels, Precision::F32) {
     if (m_.has("irodori-tts.duration.null_caption") && std::get<bool>(m_.values().at("irodori-tts.duration.null_caption"))) {
         throw std::runtime_error("the duration predictor has v4's null caption; only v5 is supported");
     }
@@ -59,8 +59,8 @@ Duration::Duration(const Gguf & model, const Kernels & kernels) : m_(model), lin
             brackets_.push_back(bracket_code(token));
         }
     }
-    sample_rate_ = (int) m_.u64("speech.sample_rate");
-    hop_ = (int) m_.u64("irodori-tts.codec.hop_length");
+    sample_rate_ = distilled ? 24000 : (int) m_.u64("speech.sample_rate");
+    hop_ = distilled ? 960 : (int) m_.u64("irodori-tts.codec.hop_length");
     min_seconds_ = (float) m_.f64("irodori-tts.length.min_seconds");
     max_seconds_ = (float) m_.f64("irodori-tts.length.max_seconds");
     min_speed_ = (float) m_.f64("irodori-tts.length.min_speed");

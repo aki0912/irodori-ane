@@ -58,6 +58,7 @@ public:
      */
     void release() const;
     std::string sha256() const;
+    int pdd_steps() const;
 
     const std::map<std::string, Tensor> & tensors() const { return tensors_; }
     const std::map<std::string, Value> & values() const { return values_; }

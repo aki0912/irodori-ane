@@ -6,12 +6,16 @@ Apple Silicon の Mac と iPhone で Irodori-TTS の日本語音声を合成し�
 
 | モデル名 | 既定のステップ数 | 参照音声 | 話し方の指示 | 声の説明文 |
 |---|---:|---|---|---|
+| `pdd2`（標準） | 2 | 可 | 可 | 可 |
+| `pdd4` | 4 | 可 | 可 | 可 |
 | `irodori-tts-v5-mf` | 4 | 可 | 可 | 不可 |
 | `irodori-tts-v5` | 40 | 可 | 可 | 可 |
 
+開発版 0.5.0 の [PDD2・PDD4の変換手順と実測値](pdd.md)は別ページにまとめました。指定を省くと標準のPDD2とw384 W8A16、`--mode high` を指定するとv5-mfとw768 W8A16を使います。どちらも24 kHzです。
+
 ## Core ML モデルの量子化と共通復号器
 
-v5-mf と v5 は同じ `codec.ane` を使います。0.4.0（`coreml-v4.2`）では、12層 DiT（`mf.ane` / `v5.ane`）と共通復号器（`codec.ane`）の両方で、既定の重み形式を **W8A16（チャネル単位の対称 INT8 重み + FP16 活性化）** に切り替えました。さらに `v5.ane` には参照音声・話し方指定時の短文向けバッチ形状（`B=3` / `B=4`、`S=64`）を追加しています。
+モデルを個別に指定した 48 kHz の v5-mf と v5 は同じ `codec.ane` を使います。0.4.0（`coreml-v4.2`）では、12層 DiT（`mf.ane` / `v5.ane`）と共通復号器（`codec.ane`）の両方で、既定の重み形式を **W8A16（チャネル単位の対称 INT8 重み + FP16 活性化）** に切り替えました。さらに `v5.ane` には参照音声・話し方指定時の短文向けバッチ形状（`B=3` / `B=4`、`S=64`）を追加しています。
 
 手元のモデルを変換し直す場合は、古い `.ane` フォルダを別の場所に退避してから変換スクリプトを実行します。FP16 版が必要な場合は `--weights fp16` を指定できます。
 
@@ -53,7 +57,7 @@ build/irodori-ane say irodori-tts-v5 --voice none --voice-caption "落ち着い�
 出力は 48 kHz、16 ビット、モノラルの WAV です。自分の録音や利用許可のある録音から声を登録すると、両モデルで再利用できます。
 
 ```sh
-build/irodori-ane voice reference.wav speaker.voice.gguf
+build/irodori-ane voice --model v5-mf reference.wav speaker.voice.gguf
 build/irodori-ane say irodori-tts-v5-mf --voice speaker.voice.gguf --text "[笑い]こんにちは。" -o greeting.wav
 ```
 
@@ -68,11 +72,15 @@ build/irodori-ane worker irodori-tts-v5-mf --add-voice speaker=speaker.voice.ggu
 EOF
 ```
 
+`worker` をモデル名なしで起動すると標準モード、`worker --mode high` では高音質モードになります。どちらも `ready` の `model.sample_rate` は 24000 です。上記のように v5-mf を直接指定した場合は 48000 です。
+
 `worker` は起動時に `--add-voice` で指定した声を読み込みます。声ファイルを差し替えたら再起動してください。0.4.0 以降では、2文目の話し方が同じなら、1文目で計算した話し方の特徴量も再利用します。
 
 ## 新しい環境で準備する
 
-macOS 15 以降、Apple Silicon、Xcode、CMake 3.24 以降、uv を使います。次の手順では `SPEECH_MODEL_DIR` と `IRODORI_MODEL_DIR` を未設定にし、Q8_0 の GGUF と変換結果を `models` に置きます。共通の復号器を含めた2モデルの合計は約 3.83 GB です。変換中は別途作業領域が必要です。
+標準・高音質モードだけを使う場合は [README のセットアップ](../README.md#mac-で読み上げる)を参照してください。以下は従来のモデルも含めて変換し、テストを実行する場合の手順です。
+
+macOS 15 以降、Apple Silicon、Xcode、CMake 3.24 以降、uv を使います。次の手順では `SPEECH_MODEL_DIR` と `IRODORI_MODEL_DIR` を未設定にし、Q8_0 の GGUF と変換結果を `models` に置きます。従来の 48 kHz 用 2 モデルだけで約 3.83 GB が必要です。変換中は別途作業領域が必要です。
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
@@ -83,7 +91,13 @@ uv pip install -r requirements.txt
 .venv/bin/python tools/export.py models/mf.gguf
 .venv/bin/python tools/export.py models/v5.gguf
 .venv/bin/python tools/export_codec.py models/mf.gguf
+.venv/bin/python tools/prepare_pdd.py --mode standard --output models
+.venv/bin/python tools/prepare_pdd.py --mode high --output models
+.venv/bin/python tools/prepare_pdd.py --model pdd4 --output models
+.venv/bin/python tools/prepare_pdd.py --decoder w384 --weights fp16 --output models
 ```
+
+`tools/prepare_pdd.py --mode high` はデコーダーだけを作ります。上で変換した `mf.gguf` と `mf.ane` を組み合わせて使います。`setup --mode high` はこの2点も用意します。
 
 Homebrew 版の `setup` でモデルを導入済みの場合、モデル名を指定すると導入済みのファイルを優先します。自分で変換したモデルの検証には `build/irodori-ane say models/mf.gguf "こんにちは。"` のように GGUF を直接指定してください。
 
@@ -108,19 +122,29 @@ iOS 18 以降の iPhone または macOS 15 以降の Apple Silicon Mac を対象
 import Foundation
 import IrodoriANE
 
-func readAloud(models: URL) throws -> Data {
-    let engine = try IrodoriEngine(
-        modelURL: models.appendingPathComponent("mf.gguf"),
-        bundleURL: models.appendingPathComponent("mf.ane")
-    )
+func readAloud(models: URL, mode: IrodoriMode = .standard) throws -> Data {
+    let engine = try IrodoriEngine(directoryURL: models, mode: mode)
     return try engine.synthesize(text: "おはようございます。", voiceURL: nil,
                                  caption: nil, instructions: nil, seed: 42)
 }
 ```
 
-戻り値はモノラル Float32 の生 PCM です。サンプルレートは `engine.sampleRate` で取得します。`voiceURL` は `.voice.gguf` を指します。`caption` は参照音声を指定しない v5 で使えます。初期化と合成は同期処理なので、メインスレッドの外で実行します。
+標準は `try IrodoriEngine(directoryURL: models)`、高音質は `try IrodoriEngine(directoryURL: models, mode: .high)` で初期化します。各モードで必要なファイルを同じディレクトリに置きます。
+
+| モード | GGUF | DiT | 24 kHz デコーダー |
+|---|---|---|---|
+| 標準 | `pdd2.gguf` | `pdd2.ane` | `w384-24k-w8a16.ane` |
+| 高音質 | `mf.gguf` | `mf.ane` | `w768-24k-w8a16.ane` |
+
+ファイルを個別指定する `init(modelURL:bundleURL:)` と `init(modelURL:bundleURL:decoderURL:)` も使えます。v5-mf を個別指定してデコーダーを省くと従来の 48 kHz で合成します。
+
+戻り値はモノラル Float32 の生 PCM です。サンプルレートは `engine.sampleRate` で取得します。`voiceURL` は `.voice.gguf` を指します。`caption` は参照音声を指定しない PDD2、PDD4、v5 で使えます。初期化と合成は同期処理なので、メインスレッドの外で実行します。
 
 複数の文を続けて読むときは、同じ `IrodoriEngine` を使ってください。0.4.0 以降では、登録した声、声の説明、話し方の特徴量をエンジンごとにそれぞれ直近の1件だけ保持します。たとえば `instructions` だけを変えると、声の特徴量はそのまま使えます。声ファイルは毎回検査するので、同じパスに別の声を保存しても変更を検出できます。
+
+開発版では、初めて使う長さの文で待ち時間を減らすために、`try engine.preload(maxBranches: 2, shouldCancel: { Task.isCancelled })` で v4 の DiT 関数を先読みできます。引数には一度に処理するブランチ数の上限を指定します。v5-mf は1、標準の v5 は2、声や話し方などを指定した v5 は最大4です。読み込んだ関数はエンジンが保持するため、メモリ使用量が増えます。
+
+先読みは呼び出し元のスレッドで実行するので、画面や合成とは別のキューで呼び出してください。合成に必要な関数の読み込みが進行中なら、その関数の準備が済むまで待ちます。`shouldCancel` が真を返すと次の関数を読み込む前に終了します。先読みだけでは音声の合成や復号は行いません。
 
 本文の特徴量と音声は毎回生成します。[Mac](macos-performance.md) と [iPhone Duo](device.md) で、最初の音声が届くまでと合成完了までを別々に測りました。
 
@@ -129,11 +153,11 @@ func readAloud(models: URL) throws -> Data {
 WAV から再利用できる声を作るには、メインスレッドの外で次の処理を一度実行します。出力先には新しいファイル名を指定してください。
 
 ```swift
-try IrodoriEngine.makeVoice(modelURL: models.appendingPathComponent("mf.gguf"),
+try IrodoriEngine.makeVoice(modelURL: models.appendingPathComponent("pdd2.gguf"),
                             referenceURL: recordingURL, destinationURL: voiceURL)
 ```
 
-次の合成から、保存した `.voice.gguf` の URL を `synthesize` または `stream` の `voiceURL` に渡します。声の作成には GGUF 内のエンコーダーを使います。同じコーデックを持つモデル間で声を共有できます。自分の声か使用許可を得た録音を使い、変換データも録音と同様に管理してください。
+高音質モードだけを用意した場合は `mf.gguf` を指定します。次の合成から、保存した `.voice.gguf` の URL を `synthesize` または `stream` の `voiceURL` に渡します。声の作成には GGUF 内のエンコーダーを使います。同じコーデックを持つモデル間で声を共有できます。自分の声か使用許可を得た録音を使い、変換データも録音と同様に管理してください。
 
 ### 再生用の PCM を順に受け取る
 
@@ -151,7 +175,7 @@ func streamSpeech(_ text: String, engine: IrodoriEngine,
 
 合成とコールバックは呼び出し元のスレッドで動きます。メインスレッド以外で呼び、`enqueue` ではデータをキューに入れてすぐに戻ります。同じエンジンで次の合成が終わるのをコールバック内で待つと処理が進みません。短い入力や `codec.ane` がない場合は一括で届くことがあります。
 
-合成ごとにステップ数を変えるには、上の `stream` の `seed: 42,` の後に `steps: 20,` などを追加します。省略するか `0` を渡すと、モデルの既定値を使います。ステップ数を減らすと合成は速くなりますが、声や抑揚が変わる場合があります。
+v5とv5-mfで合成ごとにステップ数を変えるには、上の `stream` の `seed: 42,` の後に `steps: 20,` などを追加します。省略するか `0` を渡すと、モデルの既定値を使います。ステップ数を減らすと合成は速くなりますが、声や抑揚が変わる場合があります。
 
 この例では、Swift タスクのキャンセルを合成開始時、サンプリングの各ステップの前と終了時、PCM を渡す前後に確認します。実行中の Core ML の処理は完了まで待ちます。キャンセル時は `CocoaError.userCancelled` が返ります。受け取り済みの音声も止める場合は、アプリ側で再生キューを空にします。
 
@@ -162,6 +186,11 @@ ctest --test-dir build --output-on-failure
 .venv/bin/python tests/export_codec.py
 build/ane-check models/mf.gguf models/mf.ane
 build/ane-check models/v5.gguf models/v5.ane
+build/ane-check models/pdd2.gguf models/pdd2.ane
+build/ane-check models/pdd4.gguf models/pdd4.ane
+.venv/bin/python tests/export_pdd.py
+.venv/bin/python tests/pdd.py
+.venv/bin/python tests/mf_decoders.py
 .venv/bin/python tests/smoke.py
 .venv/bin/python tests/cli.py --synthesis
 swift test -c release -j 2
